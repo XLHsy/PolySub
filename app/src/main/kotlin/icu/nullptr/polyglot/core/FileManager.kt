@@ -3,13 +3,15 @@ package icu.nullptr.polyglot.core
 import android.content.Context
 
 class FileManager(context: Context) {
-    private val filesDir = context.filesDir.resolve("polyglotyt")
+    val rootDir = context.filesDir.resolve("polyglotyt")
 
-    val configDir = filesDir.resolve("config")
-    val dexKitDir = filesDir.resolve("dexkit")
+    val configDir = rootDir.resolve("config")
+    val dexKitDir = rootDir.resolve("dexkit")
+    val vocabDir = rootDir.resolve("vocab")
 
     init {
         configDir.mkdirs()
         dexKitDir.mkdirs()
+        vocabDir.mkdirs()
     }
 }

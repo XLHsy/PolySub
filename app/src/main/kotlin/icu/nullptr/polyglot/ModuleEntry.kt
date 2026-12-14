@@ -6,7 +6,7 @@ import android.content.res.AssetManager
 import android.content.res.Resources
 import android.widget.Toast
 import icu.nullptr.polyglot.core.ConfigManager
-import icu.nullptr.polyglot.core.FileManager
+import icu.nullptr.polyglot.core.PolyglotRuntime
 import icu.nullptr.polyglot.util.DexKitRuntime
 import icu.nullptr.polyglot.util.findAndHookAfter
 import icu.nullptr.polyglot.util.findClass
@@ -15,6 +15,8 @@ import icu.nullptr.polyglot.util.findMethodExact
 import icu.nullptr.polyglot.util.logE
 import icu.nullptr.polyglot.util.logI
 import icu.nullptr.polyglot.youtube.CaptionHook
+import icu.nullptr.polyglot.youtube.CaptionTouchHook
+import icu.nullptr.polyglot.youtube.MediaSessionHook
 import icu.nullptr.polyglot.youtube.PlayerControlsHook
 import icu.nullptr.polyglot.youtube.SettingsHook
 import io.github.libxposed.api.XposedModule
@@ -23,12 +25,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 lateinit var module: ModuleEntry
 
+fun isModuleInitialized(): Boolean = ::module.isInitialized
+
 private const val TARGET_PACKAGE = "com.google.android.youtube"
 private const val TAG = "ModuleEntry"
 
 class ModuleEntry : XposedModule() {
-    private lateinit var fileManager: FileManager
-
     lateinit var hostVersionName: String
     lateinit var hostClassLoader: ClassLoader
     lateinit var config: ConfigManager
@@ -64,9 +66,6 @@ class ModuleEntry : XposedModule() {
             val application = chain.thisObject as Application
             val context = chain.getArg(0) as Context
 
-            fileManager = FileManager(context)
-            config = ConfigManager(context, fileManager.configDir)
-
             val amClass = findClass("android.content.res.AssetManager", javaClass.classLoader!!)
             val am = amClass.findConstructorExact().newInstance() as AssetManager
             amClass.findMethodExact("addAssetPath", String::class.java)
@@ -76,6 +75,14 @@ class ModuleEntry : XposedModule() {
 
             val packageInfo = application.packageManager.getPackageInfo(param.packageName, 0)
             hostVersionName = packageInfo.versionName!!
+
+            PolyglotRuntime.initForHost(
+                context = context,
+                moduleResources = res,
+                youtubeVersionName = hostVersionName,
+            )
+            config = PolyglotRuntime.config
+
             val tag = "${param.packageName}:${packageInfo.longVersionCode}"
             DexKitRuntime.use(application.packageCodePath) {
                 logI(TAG, "DexKit bridge ready for $tag")
@@ -84,6 +91,8 @@ class ModuleEntry : XposedModule() {
                     SettingsHook,
                     CaptionHook,
                     PlayerControlsHook,
+                    MediaSessionHook,
+                    CaptionTouchHook,
                 )
 
                 var successful = 0

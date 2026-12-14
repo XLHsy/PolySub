@@ -3,7 +3,7 @@ package icu.nullptr.polyglot.translate.providers
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import icu.nullptr.polyglot.module
+import icu.nullptr.polyglot.core.PolyglotRuntime
 import icu.nullptr.polyglot.translate.TranslationRequest
 import icu.nullptr.polyglot.translate.TranslationResult
 import icu.nullptr.polyglot.translate.Translator
@@ -23,10 +23,10 @@ object OpenAICompatibleTranslator : Translator {
         )
 
     private fun translateOne(text: String, request: TranslationRequest): String {
-        val apiKey = module.config.openAiApiKey
+        val apiKey = PolyglotRuntime.config.openAiApiKey
         require(apiKey.isNotBlank()) { "OpenAI-compatible API key is not configured" }
 
-        val connection = URL(module.config.openAiEndpoint.ifBlank { DEFAULT_ENDPOINT })
+        val connection = URL(PolyglotRuntime.config.openAiEndpoint.ifBlank { DEFAULT_ENDPOINT })
             .openConnection() as HttpURLConnection
         connection.requestMethod = "POST"
         connection.doOutput = true
@@ -46,8 +46,8 @@ object OpenAICompatibleTranslator : Translator {
     }
 
     private fun buildRequestBody(text: String, request: TranslationRequest): String {
-        val systemPrompt = module.config.openAiSystemPrompt
-        val userPrompt = module.config.openAiUserPrompt
+        val systemPrompt = PolyglotRuntime.config.openAiSystemPrompt
+        val userPrompt = PolyglotRuntime.config.openAiUserPrompt
             .replace("{{to}}", request.targetLanguage)
             .replace("{{origin}}", text)
 
@@ -67,7 +67,7 @@ object OpenAICompatibleTranslator : Translator {
         }
 
         return JsonObject().apply {
-            addProperty("model", module.config.openAiModel.ifBlank { DEFAULT_MODEL })
+            addProperty("model", PolyglotRuntime.config.openAiModel.ifBlank { DEFAULT_MODEL })
             addProperty("temperature", 1.0)
             add("messages", messages)
         }.toString()

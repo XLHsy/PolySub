@@ -4,7 +4,7 @@ import android.os.Build
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import icu.nullptr.polyglot.module
+import icu.nullptr.polyglot.core.PolyglotRuntime
 import icu.nullptr.polyglot.translate.TranslationRequest
 import icu.nullptr.polyglot.translate.TranslationResult
 import icu.nullptr.polyglot.translate.Translator
@@ -82,7 +82,7 @@ object YouTubeCommentTranslator : Translator {
     }
 
     private fun translateOne(text: String, request: TranslationRequest): String {
-        val clientVersion = module.hostVersionName
+        val clientVersion = PolyglotRuntime.hostVersionName
         val connection = URL(ENDPOINT).openConnection() as HttpURLConnection
         connection.requestMethod = "POST"
         connection.doOutput = true
@@ -111,7 +111,7 @@ object YouTubeCommentTranslator : Translator {
     private fun buildRequestBody(text: String, targetLanguage: String): String {
         val client = JsonObject().apply {
             addProperty("clientName", "ANDROID")
-            addProperty("clientVersion", module.hostVersionName)
+            addProperty("clientVersion", PolyglotRuntime.hostVersionName)
             addProperty("androidSdkVersion", Build.VERSION.SDK_INT)
             addProperty("hl", Locale.getDefault().toLanguageTag())
         }

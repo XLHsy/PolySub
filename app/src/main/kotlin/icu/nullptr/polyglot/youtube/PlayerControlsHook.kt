@@ -1,19 +1,31 @@
 package icu.nullptr.polyglot.youtube
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.RelativeLayout
+import android.widget.TextView
 import android.widget.Toast
 import icu.nullptr.polyglot.R
+import icu.nullptr.polyglot.core.PolyglotRuntime
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.util.findAndHookAfter
 import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.util.logW
+import icu.nullptr.polyglot.youtube.ui.TranscriptDialog
+import icu.nullptr.polyglot.youtube.ui.WordCardDialog.dp
+import icu.nullptr.polyglot.youtube.ui.WordCardDialog.roundedBg
 import org.luckypray.dexkit.DexKitBridge
 import java.util.WeakHashMap
 
@@ -22,6 +34,7 @@ object PlayerControlsHook : BaseHook {
     override val totalHooks = 1
 
     private val translateButtons = WeakHashMap<View, View>()
+    private val lrFloatingBars = WeakHashMap<View, View>()
     private val boundSubtitleButtons = WeakHashMap<View, Boolean>()
 
     override fun install(dexkit: DexKitBridge): Int {
@@ -54,7 +67,7 @@ object PlayerControlsHook : BaseHook {
                     logD(
                         name,
                         "Inserted player translate button: parent=${javaClass.name} " +
-                                "subtitleParams=${subtitleButton.layoutParams?.javaClass?.name}",
+                            "subtitleParams=${subtitleButton.layoutParams?.javaClass?.name}",
                     )
                 }
                 ?: return
@@ -65,6 +78,7 @@ object PlayerControlsHook : BaseHook {
             moveTranslateButtonAfter(subtitleButton, translateButton)
 
             applyTranslateButtonLayout(subtitleButton, translateButton)
+            ensureFloatingLrBar(subtitleButton)
             syncTranslateButtonState(subtitleButton, translateButton)
             bindTranslateButton(subtitleButton, translateButton)
         }.onFailure { e ->
@@ -88,6 +102,7 @@ object PlayerControlsHook : BaseHook {
         button.tag = TRANSLATE_BUTTON_TAG
         button.contentDescription = translateContentDescription()
         button.isClickable = true
+        button.isLongClickable = true
         button.isFocusable = true
         button.scaleType = ImageView.ScaleType.CENTER_INSIDE
 
@@ -95,11 +110,135 @@ object PlayerControlsHook : BaseHook {
         button.setImageDrawable(module.res.getDrawable(R.drawable.outline_translate_24, null))
         button.setOnClickListener {
             module.config.enabled = !module.config.enabled
+            CaptionHook.refreshAllVisibleRenderers(source = "quick_toggle")
             syncTranslateButtonState(subtitleButton, button)
-            Toast.makeText(context, translateContentDescription(), Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                context,
+                "${translateContentDescription()}（长按打开英语精听/台词本菜单）",
+                Toast.LENGTH_SHORT,
+            ).show()
             logD(name, "Player translate button changed: enabled=${module.config.enabled}")
         }
+        button.setOnLongClickListener {
+            context.findActivity()?.let { act ->
+                TranscriptDialog.showQuickLearningPanel(act) {
+                    syncTranslateButtonState(subtitleButton, button)
+                }
+            }
+            true
+        }
         return button
+    }
+
+    private fun ViewGroup.ensureFloatingLrBar(subtitleButton: View) {
+        val overlayHost = findOverlayContainer() ?: return
+        val existing = lrFloatingBars[subtitleButton]?.takeIf { it.parent === overlayHost }
+            ?: overlayHost.findViewWithTag<View>(LR_BAR_TAG)?.also { lrFloatingBars[subtitleButton] = it }
+        if (existing != null) return
+
+        val bar = createFloatingLrBar(overlayHost.context, subtitleButton)
+        val lp = when (overlayHost) {
+            is RelativeLayout -> RelativeLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                addRule(RelativeLayout.ALIGN_PARENT_START)
+                addRule(RelativeLayout.CENTER_VERTICAL)
+                marginStart = overlayHost.context.dp(12f)
+            }
+            is FrameLayout -> FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.START or Gravity.CENTER_VERTICAL,
+            ).apply {
+                marginStart = overlayHost.context.dp(12f)
+            }
+            else -> return
+        }
+        overlayHost.addView(bar, lp)
+        lrFloatingBars[subtitleButton] = bar
+    }
+
+    private fun ViewGroup.findOverlayContainer(): ViewGroup? {
+        var cur: ViewGroup? = this
+        var candidate: ViewGroup? = if (this is RelativeLayout || this is FrameLayout) this else null
+        var depth = 0
+        while (cur != null && depth < 3) {
+            if ((cur is RelativeLayout || cur is FrameLayout) && cur.height >= context.dp(120f)) {
+                return cur
+            }
+            if (cur is RelativeLayout || cur is FrameLayout) {
+                candidate = cur
+            }
+            cur = cur.parent as? ViewGroup
+            depth++
+        }
+        return candidate
+    }
+
+    private fun createFloatingLrBar(ctx: Context, subtitleButton: View): View {
+        val capsule = LinearLayout(ctx).apply {
+            tag = LR_BAR_TAG
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(0xCC141822.toInt(), ctx.dp(18f), strokeColor = 0x38FFFFFF, strokeWidth = ctx.dp(1f))
+            setPadding(ctx.dp(6f), ctx.dp(4f), ctx.dp(6f), ctx.dp(4f))
+            elevation = ctx.dp(4f).toFloat()
+        }
+
+        fun miniBtn(iconText: String, accentColor: Int = Color.WHITE, onClick: (TextView) -> Unit): TextView =
+            TextView(ctx).apply {
+                text = iconText
+                setTextColor(accentColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setPadding(ctx.dp(7f), ctx.dp(5f), ctx.dp(7f), ctx.dp(5f))
+                setOnClickListener { onClick(this) }
+            }
+
+        capsule.addView(miniBtn("⏮") {
+            if (MediaSessionHook.jumpRelativeCue(-1) == null) {
+                Toast.makeText(ctx, "请先开启视频 CC 字幕", Toast.LENGTH_SHORT).show()
+            }
+        })
+        capsule.addView(miniBtn("🔄") {
+            if (MediaSessionHook.jumpRelativeCue(0) == null) {
+                Toast.makeText(ctx, "请先开启视频 CC 字幕", Toast.LENGTH_SHORT).show()
+            }
+        })
+        val loopChip = miniBtn(
+            iconText = "🔁",
+            accentColor = if (MediaSessionHook.currentLoopCue() != null) 0xFFFFD54F.toInt() else Color.WHITE,
+        ) { self ->
+            val looping = MediaSessionHook.toggleLoopCurrentCue() != null
+            self.setTextColor(if (looping) 0xFFFFD54F.toInt() else Color.WHITE)
+            Toast.makeText(ctx, if (looping) "单句循环: 已开启" else "单句循环: 已关闭", Toast.LENGTH_SHORT).show()
+        }
+        MediaSessionHook.addLoopListener { active ->
+            loopChip.setTextColor(if (active != null) 0xFFFFD54F.toInt() else Color.WHITE)
+        }
+        capsule.addView(loopChip)
+
+        capsule.addView(miniBtn("⏭") {
+            if (MediaSessionHook.jumpRelativeCue(+1) == null) {
+                Toast.makeText(ctx, "请先开启视频 CC 字幕", Toast.LENGTH_SHORT).show()
+            }
+        })
+        capsule.addView(miniBtn("📜", accentColor = 0xFF81D4FA.toInt()) {
+            ctx.findActivity()?.let { act -> TranscriptDialog.show(act) }
+        })
+        capsule.addView(miniBtn("🎓", accentColor = 0xFFFFD54F.toInt()) {
+            ctx.findActivity()?.let { act ->
+                TranscriptDialog.showQuickLearningPanel(act) {
+                    translateButtons[subtitleButton]?.let { tb ->
+                        syncTranslateButtonState(subtitleButton, tb)
+                    }
+                }
+            }
+        })
+
+        return capsule
     }
 
     private fun ViewGroup.moveTranslateButtonAfter(subtitleButton: View, translateButton: View) {
@@ -145,6 +284,7 @@ object PlayerControlsHook : BaseHook {
         subtitleButton.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             (subtitleButton.parent as? ViewGroup)?.let { parent ->
                 parent.applyTranslateButtonLayout(subtitleButton, translateButton)
+                parent.ensureFloatingLrBar(subtitleButton)
                 syncTranslateButtonState(subtitleButton, translateButton)
             }
         }
@@ -157,9 +297,11 @@ object PlayerControlsHook : BaseHook {
             }
 
             override fun onViewDetachedFromWindow(view: View) {
-                val button = translateButtons.remove(view) ?: return
+                val button = translateButtons.remove(view)
+                val lrBar = lrFloatingBars.remove(view)
                 boundSubtitleButtons.remove(view)
-                val parent = button.parent as? ViewGroup ?: return
+                (lrBar?.parent as? ViewGroup)?.removeView(lrBar)
+                val parent = button?.parent as? ViewGroup ?: return
                 if (!parent.hasPlayerSubtitleButton()) {
                     parent.removeView(button)
                 }
@@ -173,6 +315,15 @@ object PlayerControlsHook : BaseHook {
         translateButton.alpha = subtitleButton.alpha
         translateButton.contentDescription = translateContentDescription()
         (translateButton as? ImageView)?.imageAlpha = if (module.config.enabled) 255 else 120
+
+        lrFloatingBars[subtitleButton]?.let { bar ->
+            val shouldShow = PolyglotRuntime.config.enabled &&
+                PolyglotRuntime.config.showFloatingLrBar &&
+                subtitleButton.visibility == View.VISIBLE &&
+                subtitleButton.alpha > 0.05f
+            bar.visibility = if (shouldShow) View.VISIBLE else View.GONE
+            bar.alpha = subtitleButton.alpha
+        }
     }
 
     private fun copyButtonVisuals(source: View, target: ImageView) {
@@ -188,6 +339,15 @@ object PlayerControlsHook : BaseHook {
 
         val sourceImage = source as? ImageView
         target.imageTintList = sourceImage?.imageTintList ?: ColorStateList.valueOf(Color.WHITE)
+    }
+
+    private fun Context.findActivity(): Activity? {
+        var cur: Context? = this
+        while (cur is ContextWrapper) {
+            if (cur is Activity) return cur
+            cur = cur.baseContext
+        }
+        return cur as? Activity
     }
 
     private fun View.isPlayerSubtitleButton(): Boolean =
@@ -250,4 +410,5 @@ object PlayerControlsHook : BaseHook {
 
     private const val TRANSLATE_BUTTON_TAG = "icu.nullptr.polyglot.player_translate_button"
     private const val LEGACY_TRANSLATE_BUTTON_TAG_BOUND = "icu.nullptr.polyglot.player_translate_button_bound"
+    private const val LR_BAR_TAG = "icu.nullptr.polyglot.player_lr_floating_bar"
 }

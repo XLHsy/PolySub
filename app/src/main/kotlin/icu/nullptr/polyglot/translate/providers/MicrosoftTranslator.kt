@@ -3,7 +3,7 @@ package icu.nullptr.polyglot.translate.providers
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import icu.nullptr.polyglot.module
+import icu.nullptr.polyglot.core.PolyglotRuntime
 import icu.nullptr.polyglot.translate.TranslationRequest
 import icu.nullptr.polyglot.translate.TranslationResult
 import icu.nullptr.polyglot.translate.Translator
@@ -21,7 +21,7 @@ object MicrosoftTranslator : Translator {
         try {
             translateWithEdge(request)
         } catch (edgeError: Exception) {
-            if (module.config.microsoftApiKey.isBlank()) {
+            if (PolyglotRuntime.config.microsoftApiKey.isBlank()) {
                 throw IllegalStateException("Microsoft Edge translate failed", edgeError)
             }
 
@@ -78,7 +78,7 @@ object MicrosoftTranslator : Translator {
             append("&to=").append(urlEncode(targetLanguage))
             append("&textType=plain")
         }
-        val endpoint = azureTranslateEndpoint(module.config.microsoftEndpoint)
+        val endpoint = azureTranslateEndpoint(PolyglotRuntime.config.microsoftEndpoint)
         val separator = if ('?' in endpoint) '&' else '?'
         val connection = URL("$endpoint$separator$query").openConnection() as HttpURLConnection
         connection.requestMethod = "POST"
@@ -87,8 +87,8 @@ object MicrosoftTranslator : Translator {
         connection.readTimeout = request.timeoutMs
         connection.setRequestProperty("Accept", "application/json")
         connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-        connection.setRequestProperty("Ocp-Apim-Subscription-Key", module.config.microsoftApiKey)
-        module.config.microsoftRegion.takeIf { it.isNotBlank() }?.let { region ->
+        connection.setRequestProperty("Ocp-Apim-Subscription-Key", PolyglotRuntime.config.microsoftApiKey)
+        PolyglotRuntime.config.microsoftRegion.takeIf { it.isNotBlank() }?.let { region ->
             connection.setRequestProperty("Ocp-Apim-Subscription-Region", region)
         }
 

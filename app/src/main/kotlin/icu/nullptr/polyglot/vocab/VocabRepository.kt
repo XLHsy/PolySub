@@ -1,0 +1,439 @@
+package icu.nullptr.polyglot.vocab
+
+import android.content.Context
+import android.os.Bundle
+import com.google.gson.GsonBuilder
+import com.google.gson.reflect.TypeToken
+import icu.nullptr.polyglot.core.PolyglotBridge
+import icu.nullptr.polyglot.core.PolyglotRuntime
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+class VocabRepository(
+    private val context: Context,
+    directory: File,
+    private val isHostProcess: Boolean = false,
+) {
+    private val storeFile = directory.resolve("vocab_store.json")
+    private val gson = GsonBuilder().disableHtmlEscaping().create()
+    private val listType = object : TypeToken<List<VocabEntry>>() {}.type
+
+    private val entries = ConcurrentHashMap<String, VocabEntry>()
+    private val dirtyKeysForHostPush = ConcurrentHashMap.newKeySet<String>()
+    private val pendingEncountersForHostPush = ConcurrentHashMap<String, Int>()
+    private val versionCounter = AtomicLong(1L)
+    private var lastSyncedProviderVersion = -1L
+
+    init {
+        loadFromDisk()
+    }
+
+    fun version(): Long = versionCounter.get()
+
+    fun allEntriesIncludingDeleted(): List<VocabEntry> =
+        entries.values.toList()
+
+    fun activeEntries(): List<VocabEntry> =
+        entries.values
+            .filter { !it.deleted }
+            .sortedByDescending { it.updatedAt }
+
+    fun activeCount(): Int =
+        entries.values.count { !it.deleted }
+
+    fun learningCount(): Int =
+        entries.values.count { !it.deleted && !it.mastered }
+
+    fun masteredCount(): Int =
+        entries.values.count { !it.deleted && it.mastered }
+
+    fun totalEncounters(): Int =
+        entries.values.filter { !it.deleted }.sumOf { it.encounters }
+
+    fun findActive(rawWord: String): VocabEntry? {
+        val normalized = VocabEntry.normalizeWord(rawWord)
+        if (normalized.isEmpty()) return null
+        entries[normalized]?.takeIf { !it.deleted }?.let { return it }
+        for (lemma in EnglishLemmatizer.candidates(normalized)) {
+            entries[lemma]?.takeIf { !it.deleted }?.let { return it }
+        }
+        return null
+    }
+
+    fun findHighlightTarget(rawToken: String, includeMastered: Boolean): VocabEntry? {
+        val entry = findActive(rawToken) ?: return null
+        if (entry.mastered && !includeMastered) return null
+        return entry
+    }
+
+    fun upsert(
+        word: String,
+        phonetic: String? = null,
+        meaning: String? = null,
+        contextSentence: String? = null,
+        contextTranslation: String? = null,
+        tags: String? = null,
+        mastered: Boolean? = null,
+    ): VocabEntry? {
+        val key = VocabEntry.normalizeWord(word)
+        if (key.isEmpty() || key.none { it.isLetter() }) return null
+        val now = System.currentTimeMillis()
+        val existing = entries[key]
+        val defaultLex = BuiltInLexicon.lookup(key)
+        val updated = VocabEntry(
+            word = key,
+            phonetic = phonetic?.takeIf { it.isNotBlank() }
+                ?: existing?.phonetic?.takeIf { it.isNotBlank() }
+                ?: defaultLex?.phonetic.orEmpty(),
+            meaning = meaning?.takeIf { it.isNotBlank() }
+                ?: existing?.meaning?.takeIf { it.isNotBlank() }
+                ?: defaultLex?.meaning.orEmpty(),
+            contextSentence = contextSentence?.takeIf { it.isNotBlank() }
+                ?: existing?.contextSentence.orEmpty(),
+            contextTranslation = contextTranslation?.takeIf { it.isNotBlank() }
+                ?: existing?.contextTranslation.orEmpty(),
+            tags = tags?.takeIf { it.isNotBlank() }
+                ?: existing?.tags.orEmpty(),
+            mastered = mastered ?: (if (existing?.deleted == true) false else existing?.mastered ?: false),
+            encounters = if (existing?.deleted == true) 1 else (existing?.encounters ?: 0),
+            addedAt = if (existing == null || existing.deleted) now else existing.addedAt,
+            updatedAt = now,
+            deleted = false,
+        )
+        entries[key] = updated
+        onEntriesMutated(listOf(key))
+        return updated
+    }
+
+    fun delete(word: String): Boolean {
+        val key = VocabEntry.normalizeWord(word)
+        val existing = entries[key] ?: return false
+        if (existing.deleted) return false
+        val now = System.currentTimeMillis()
+        entries[key] = existing.copy(deleted = true, updatedAt = now)
+        onEntriesMutated(listOf(key))
+        return true
+    }
+
+    fun clearAllActive(): Int {
+        val now = System.currentTimeMillis()
+        val mutated = ArrayList<String>()
+        for ((key, entry) in entries) {
+            if (!entry.deleted) {
+                entries[key] = entry.copy(deleted = true, updatedAt = now)
+                mutated += key
+            }
+        }
+        if (mutated.isNotEmpty()) {
+            onEntriesMutated(mutated)
+        }
+        return mutated.size
+    }
+
+    fun recordEncounters(matchedHeadwords: Set<String>) {
+        if (matchedHeadwords.isEmpty()) return
+        var anyChanged = false
+        for (raw in matchedHeadwords) {
+            val key = VocabEntry.normalizeWord(raw)
+            val existing = entries[key] ?: continue
+            if (existing.deleted) continue
+            entries[key] = existing.copy(encounters = existing.encounters + 1)
+            if (isHostProcess) {
+                pendingEncountersForHostPush.merge(key, 1, Int::plus)
+            }
+            anyChanged = true
+        }
+        if (!anyChanged) return
+        versionCounter.incrementAndGet()
+        saveToDiskAsync()
+        if (isHostProcess) {
+            pushPendingHostChangesAsync()
+        } else {
+            notifyProviderChanged()
+        }
+    }
+
+    fun incrementLocalEncountersOnly(wordCounts: Map<String, Int>): Boolean {
+        var changed = false
+        for ((raw, delta) in wordCounts) {
+            if (delta <= 0) continue
+            val key = VocabEntry.normalizeWord(raw)
+            val existing = entries[key] ?: continue
+            if (existing.deleted) continue
+            entries[key] = existing.copy(encounters = existing.encounters + delta)
+            changed = true
+        }
+        if (changed) {
+            versionCounter.incrementAndGet()
+            saveToDiskAsync()
+            notifyProviderChanged()
+            if (PolyglotRuntime.isReady()) {
+                PolyglotRuntime.notifyListeners()
+            }
+        }
+        return changed
+    }
+
+    data class MergeStats(
+        val added: Int,
+        val updated: Int,
+        val totalActive: Int,
+    )
+
+    fun mergeEntries(
+        incoming: Collection<VocabEntry>,
+        preferIncomingFieldsWhenBlankOnly: Boolean = false,
+        notifyBridge: Boolean = true,
+    ): MergeStats {
+        var added = 0
+        var updated = 0
+        val mutatedKeys = ArrayList<String>()
+
+        for (item in incoming) {
+            val key = item.normalizedKey()
+            if (key.isEmpty() || key.none { it.isLetter() }) continue
+            val defaultLex = BuiltInLexicon.lookup(key)
+            val normalizedItem = item.copy(
+                word = key,
+                phonetic = item.phonetic.ifBlank { defaultLex?.phonetic.orEmpty() },
+                meaning = item.meaning.ifBlank { defaultLex?.meaning.orEmpty() },
+            )
+            val local = entries[key]
+            if (local == null) {
+                entries[key] = normalizedItem
+                if (!normalizedItem.deleted) added++
+                mutatedKeys += key
+                continue
+            }
+
+            if (preferIncomingFieldsWhenBlankOnly && !local.deleted && !normalizedItem.deleted) {
+                // Used when importing a user wordpack: resurrect or enrich without overwriting richer local fields
+                val merged = local.copy(
+                    phonetic = local.phonetic.ifBlank { normalizedItem.phonetic },
+                    meaning = normalizedItem.meaning.ifBlank { local.meaning },
+                    contextSentence = local.contextSentence.ifBlank { normalizedItem.contextSentence },
+                    contextTranslation = local.contextTranslation.ifBlank { normalizedItem.contextTranslation },
+                    tags = mergeTags(local.tags, normalizedItem.tags),
+                    encounters = maxOf(local.encounters, normalizedItem.encounters),
+                    updatedAt = maxOf(local.updatedAt, normalizedItem.updatedAt),
+                    deleted = false,
+                )
+                if (merged != local) {
+                    entries[key] = merged
+                    updated++
+                    mutatedKeys += key
+                }
+                continue
+            }
+
+            val winner = if (normalizedItem.updatedAt >= local.updatedAt) normalizedItem else local
+            val loser = if (winner === normalizedItem) local else normalizedItem
+            val merged = winner.copy(
+                phonetic = winner.phonetic.ifBlank { loser.phonetic },
+                meaning = winner.meaning.ifBlank { loser.meaning },
+                contextSentence = winner.contextSentence.ifBlank { loser.contextSentence },
+                contextTranslation = winner.contextTranslation.ifBlank { loser.contextTranslation },
+                tags = mergeTags(winner.tags, loser.tags),
+                encounters = maxOf(local.encounters, normalizedItem.encounters),
+            )
+            if (merged != local) {
+                val wasActive = !local.deleted
+                entries[key] = merged
+                if (!wasActive && !merged.deleted) added++ else updated++
+                mutatedKeys += key
+            }
+        }
+
+        if (mutatedKeys.isNotEmpty()) {
+            if (notifyBridge) {
+                onEntriesMutated(mutatedKeys)
+            } else {
+                versionCounter.incrementAndGet()
+                saveToDiskAsync()
+                if (PolyglotRuntime.isReady()) {
+                    PolyglotRuntime.notifyListeners()
+                }
+            }
+        }
+        return MergeStats(added = added, updated = updated, totalActive = activeCount())
+    }
+
+    fun exportJson(includeDeleted: Boolean = true): String {
+        val list = if (includeDeleted) allEntriesIncludingDeleted() else activeEntries()
+        return gson.toJson(list)
+    }
+
+    fun parseEntriesJson(json: String): List<VocabEntry> =
+        runCatching {
+            gson.fromJson<List<VocabEntry>>(json, listType).orEmpty()
+        }.getOrDefault(emptyList())
+
+    private fun onEntriesMutated(keys: List<String>) {
+        versionCounter.incrementAndGet()
+        saveToDiskAsync()
+        if (isHostProcess) {
+            dirtyKeysForHostPush.addAll(keys)
+            pushPendingHostChangesAsync()
+        } else {
+            notifyProviderChanged()
+        }
+        if (PolyglotRuntime.isReady()) {
+            PolyglotRuntime.notifyListeners()
+        }
+    }
+
+    private fun notifyProviderChanged() {
+        if (isHostProcess) return
+        runCatching {
+            context.contentResolver.notifyChange(PolyglotBridge.VOCAB_URI, null)
+        }
+    }
+
+    private fun pushPendingHostChangesAsync() {
+        if (!isHostProcess) return
+        PolyglotRuntime.ioExecutor.execute {
+            syncWithProvider()
+        }
+    }
+
+    @Synchronized
+    fun syncWithProvider(): Boolean {
+        if (!isHostProcess) return false
+        var changed = false
+
+        // 1. Push dirty entries if any
+        if (dirtyKeysForHostPush.isNotEmpty()) {
+            val snapshotKeys = dirtyKeysForHostPush.toList()
+            val dirtyEntries = snapshotKeys.mapNotNull { entries[it] }
+            if (dirtyEntries.isNotEmpty()) {
+                val ok = runCatching {
+                    context.contentResolver.call(
+                        PolyglotBridge.BASE_URI,
+                        PolyglotBridge.METHOD_MERGE_VOCAB,
+                        null,
+                        Bundle().apply {
+                            putString(PolyglotBridge.KEY_VOCAB_JSON, gson.toJson(dirtyEntries))
+                        },
+                    ) != null
+                }.getOrDefault(false)
+                if (ok) {
+                    dirtyKeysForHostPush.removeAll(snapshotKeys.toSet())
+                }
+            }
+        }
+
+        // 2. Push encounter increments if any
+        if (pendingEncountersForHostPush.isNotEmpty()) {
+            val snapshot = HashMap<String, Int>()
+            for (key in pendingEncountersForHostPush.keys.toList()) {
+                val removed = pendingEncountersForHostPush.remove(key) ?: continue
+                snapshot[key] = removed
+            }
+            if (snapshot.isNotEmpty()) {
+                val encoded = snapshot.entries.map { "${it.key}\t${it.value}" }.toTypedArray()
+                val ok = runCatching {
+                    context.contentResolver.call(
+                        PolyglotBridge.BASE_URI,
+                        PolyglotBridge.METHOD_RECORD_ENCOUNTERS,
+                        null,
+                        Bundle().apply {
+                            putStringArray(PolyglotBridge.KEY_WORDS_ARRAY, encoded)
+                        },
+                    ) != null
+                }.getOrDefault(false)
+                if (!ok) {
+                    for ((k, v) in snapshot) {
+                        pendingEncountersForHostPush.merge(k, v, Int::plus)
+                    }
+                }
+            }
+        }
+
+        // 3. Pull updated entries from Provider if version changed (or first sync)
+        val reply = runCatching {
+            context.contentResolver.call(
+                PolyglotBridge.BASE_URI,
+                PolyglotBridge.METHOD_GET_STATE,
+                null,
+                Bundle().apply {
+                    putBoolean(PolyglotBridge.KEY_HOST_CONNECTED, true)
+                    putLong(PolyglotBridge.KEY_CLIENT_VOCAB_VERSION, lastSyncedProviderVersion)
+                },
+            )
+        }.getOrNull() ?: return false
+
+        val remoteVersion = reply.getLong(PolyglotBridge.KEY_VOCAB_VERSION, -1L)
+        val remoteVocabJson = reply.getString(PolyglotBridge.KEY_VOCAB_JSON).orEmpty()
+        if (remoteVocabJson.isNotBlank()) {
+            val remoteList = parseEntriesJson(remoteVocabJson)
+            // If local host had words before Provider ever synced, push any purely local words back up!
+            val remoteKeySet = remoteList.mapTo(HashSet()) { it.normalizedKey() }
+            val localOnly = entries.values.filter { it.normalizedKey() !in remoteKeySet }
+            val stats = mergeEntries(remoteList, notifyBridge = false)
+            if (stats.added > 0 || stats.updated > 0) {
+                changed = true
+            }
+            if (localOnly.isNotEmpty()) {
+                runCatching {
+                    context.contentResolver.call(
+                        PolyglotBridge.BASE_URI,
+                        PolyglotBridge.METHOD_MERGE_VOCAB,
+                        null,
+                        Bundle().apply {
+                            putString(PolyglotBridge.KEY_VOCAB_JSON, gson.toJson(localOnly))
+                        },
+                    )
+                }
+            }
+            lastSyncedProviderVersion = remoteVersion
+        } else if (remoteVersion >= 0L) {
+            lastSyncedProviderVersion = remoteVersion
+        }
+
+        return changed
+    }
+
+    private fun mergeTags(a: String, b: String): String {
+        if (a.isBlank()) return b.trim()
+        if (b.isBlank()) return a.trim()
+        return (a.split(',', '，') + b.split(',', '，'))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString(", ")
+    }
+
+    private fun loadFromDisk() {
+        if (!storeFile.exists()) return
+        runCatching {
+            val json = storeFile.readText(Charsets.UTF_8)
+            val loaded = gson.fromJson<List<VocabEntry>>(json, listType).orEmpty()
+            for (entry in loaded) {
+                val key = entry.normalizedKey()
+                if (key.isNotEmpty()) {
+                    entries[key] = entry.copy(word = key)
+                }
+            }
+        }
+    }
+
+    private fun saveToDiskAsync() {
+        val snapshot = entries.values.toList()
+        PolyglotRuntime.ioExecutor.execute {
+            saveSnapshotToDisk(snapshot)
+        }
+    }
+
+    @Synchronized
+    private fun saveSnapshotToDisk(snapshot: List<VocabEntry>) {
+        runCatching {
+            val tmp = File(storeFile.parentFile, "${storeFile.name}.tmp")
+            tmp.writeText(gson.toJson(snapshot), Charsets.UTF_8)
+            if (!tmp.renameTo(storeFile)) {
+                storeFile.writeText(gson.toJson(snapshot), Charsets.UTF_8)
+                tmp.delete()
+            }
+        }
+    }
+}

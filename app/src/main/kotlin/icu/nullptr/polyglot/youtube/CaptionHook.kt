@@ -3,12 +3,15 @@ package icu.nullptr.polyglot.youtube
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
+import android.text.Spanned
 import android.util.SparseArray
 import android.view.View
 import icu.nullptr.polyglot.captions.BilingualFormatter
 import icu.nullptr.polyglot.captions.CaptionCue
 import icu.nullptr.polyglot.captions.CaptionLanguageState
 import icu.nullptr.polyglot.captions.CaptionSession
+import icu.nullptr.polyglot.core.ConfigManager
+import icu.nullptr.polyglot.core.PolyglotRuntime
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.translate.TranslationManager
 import icu.nullptr.polyglot.util.deoptimizeCallers
@@ -58,13 +61,88 @@ object CaptionHook : BaseHook {
             installed++
         }
 
+        PolyglotRuntime.addStateChangeListener {
+            refreshAllVisibleRenderers(source = "state_change")
+        }
+
         logI(name, "Installed $installed caption hook(s)")
         return installed
     }
 
     fun formatCaption(original: CharSequence?): CharSequence {
         val translated = session.translationFor(original?.toString())
-        return BilingualFormatter.format(original, translated)
+        return BilingualFormatter.format(original, translated, session)
+    }
+
+    fun timelineCues(): List<CaptionCue> = session.timelineCuesSorted()
+
+    fun currentCueIndex(cues: List<CaptionCue> = timelineCues()): Int =
+        session.findCueIndexAt(MediaSessionHook.currentPositionMs(), cues)
+
+    fun translationForCue(text: String): String? = session.translationFor(text)
+
+    fun fullSentenceForFragment(fragment: String): String =
+        session.fullCueContaining(fragment) ?: CaptionCue.normalize(fragment)
+
+    fun ensureCueTranslated(text: String, onDone: (() -> Unit)? = null) {
+        val normalized = CaptionCue.normalize(text)
+        if (normalized.isEmpty()) return
+        if (session.translationFor(normalized) != null) {
+            onDone?.invoke()
+            return
+        }
+        val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
+        TranslationManager.translateAsync(
+            text = normalized,
+            context = "YouTube transcript",
+            sourceLanguage = sourceLanguage,
+        ) { original, translated ->
+            session.putTranslation(original, translated)
+            refreshVisibleRenderers(original, "transcript")
+            if (onDone != null) {
+                mainHandler.post { onDone() }
+            }
+        }
+    }
+
+    fun revealMaskAndRefresh(normalizedOriginal: String) {
+        if (session.revealMask(normalizedOriginal)) {
+            refreshAllVisibleRenderers(source = "mask_reveal")
+        }
+    }
+
+    fun activeRendererViews(): List<View> =
+        synchronized(rendererStates) {
+            rendererStates.keys.filterIsInstance<View>().filter { view ->
+                view.isAttachedToWindow && view.isShown && view.width > 0 && view.height > 0
+            }
+        }
+
+    fun refreshAllVisibleRenderers(source: String = "manual") {
+        mainHandler.post {
+            val snapshot = synchronized(rendererStates) {
+                rendererStates.entries
+                    .filter { (renderer, _) ->
+                        val v = renderer as? View
+                        v == null || (v.isAttachedToWindow && v.isShown)
+                    }
+                    .map { (renderer, state) -> renderer to state }
+            }
+            for ((renderer, state) in snapshot) {
+                if (state.normalizedText.isEmpty()) continue
+                val fullCue = session.translatedCueContaining(state.normalizedText)
+                val replacement = if (fullCue != null) {
+                    replacementForTranslatedCue(
+                        cueText = fullCue.original,
+                        renderedFragment = state.normalizedText,
+                        translated = fullCue.translated,
+                    )
+                } else {
+                    formatCaption(state.normalizedText)
+                }
+                invokeRenderer(renderer, state.method, replacement, source, state.normalizedText.length)
+            }
+        }
     }
 
     private fun installTimelineBuildHook(dexkit: DexKitBridge): Boolean {
@@ -139,7 +217,9 @@ object CaptionHook : BaseHook {
                 }
 
                 val formatted = formatCaption(original)
-                if (formatted === original || formatted.toString() == original.toString()) {
+                val hasRichSpans = formatted is Spanned &&
+                    formatted.getSpans(0, formatted.length, Any::class.java).isNotEmpty()
+                if (!hasRichSpans && (formatted === original || formatted.toString() == original.toString())) {
                     chain.proceed()
                 } else {
                     chain.proceed(arrayOf(formatted))
@@ -348,6 +428,7 @@ object CaptionHook : BaseHook {
     }
 
     private fun requestTranslation(text: String, source: String) {
+        if (PolyglotRuntime.config.learningMode == ConfigManager.LEARNING_SEMI_IMMERSIVE) return
         if (session.translationFor(text) != null) return
 
         val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
@@ -366,6 +447,7 @@ object CaptionHook : BaseHook {
         if (!CaptionLanguageState.updateFromCaptionTrack(track, source)) return
 
         session.clear()
+        MediaSessionHook.setLoopCue(null)
         synchronized(rendererStates) {
             rendererStates.clear()
         }
@@ -397,7 +479,7 @@ object CaptionHook : BaseHook {
         val shouldDisplayBlock = normalizedCue == normalizedFragment ||
                 normalizedCue.endsWith(normalizedFragment)
         return if (shouldDisplayBlock) {
-            BilingualFormatter.format(normalizedCue, translated)
+            BilingualFormatter.format(normalizedCue, translated, session)
         } else {
             ""
         }
@@ -416,7 +498,9 @@ object CaptionHook : BaseHook {
             }
 
             val formatted = formatCaption(normalized)
-            if (formatted.toString() == normalized) return@post
+            val hasRichSpans = formatted is Spanned &&
+                formatted.getSpans(0, formatted.length, Any::class.java).isNotEmpty()
+            if (!hasRichSpans && formatted.toString() == normalized) return@post
 
             val exactTargets = snapshot.filter { (_, state) -> state.normalizedText == normalized }
             if (exactTargets.isNotEmpty()) {

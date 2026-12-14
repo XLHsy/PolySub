@@ -2,7 +2,7 @@ package icu.nullptr.polyglot.settings
 
 import icu.nullptr.polyglot.R
 import icu.nullptr.polyglot.core.ConfigManager
-import icu.nullptr.polyglot.module
+import icu.nullptr.polyglot.core.PolyglotRuntime
 
 object SettingsOptions {
 
@@ -24,15 +24,16 @@ object SettingsOptions {
         SettingsOption("ru", "Russian"),
     )
 
-    val subtitleMode = listOf(
-        SettingsOption(ConfigManager.SUBTITLE_ORIGINAL_FIRST, module.res.getString(R.string.subtitle_mode_original_first)),
-        SettingsOption(ConfigManager.SUBTITLE_TRANSLATION_FIRST, module.res.getString(R.string.subtitle_mode_translation_first)),
-        SettingsOption(ConfigManager.SUBTITLE_TRANSLATION_ONLY, module.res.getString(R.string.subtitle_mode_translation_only))
-    )
+    val subtitleMode: List<SettingsOption>
+        get() = listOf(
+            SettingsOption(ConfigManager.SUBTITLE_ORIGINAL_FIRST, PolyglotRuntime.res.getString(R.string.subtitle_mode_original_first)),
+            SettingsOption(ConfigManager.SUBTITLE_TRANSLATION_FIRST, PolyglotRuntime.res.getString(R.string.subtitle_mode_translation_first)),
+            SettingsOption(ConfigManager.SUBTITLE_TRANSLATION_ONLY, PolyglotRuntime.res.getString(R.string.subtitle_mode_translation_only)),
+        )
 
     fun enabledSummary(enabled: Boolean): String =
-        if (enabled) module.res.getString(R.string.enabled)
-        else module.res.getString(R.string.disabled)
+        if (enabled) PolyglotRuntime.res.getString(R.string.enabled)
+        else PolyglotRuntime.res.getString(R.string.disabled)
 
     fun providerLabel(value: String): String =
         providers.firstOrNull { it.value == value }?.label ?: value
@@ -44,10 +45,10 @@ object SettingsOptions {
         subtitleMode.firstOrNull { it.value == value }?.label ?: value
 
     fun textOrNotSet(value: String): String =
-        value.ifBlank { module.res.getString(R.string.not_set) }
+        value.ifBlank { PolyglotRuntime.res.getString(R.string.not_set) }
 
     fun secretSummary(value: String): String =
-        if (value.isBlank()) module.res.getString(R.string.not_set) else "********"
+        if (value.isBlank()) PolyglotRuntime.res.getString(R.string.not_set) else "********"
 }
 
 data class SettingsOption(

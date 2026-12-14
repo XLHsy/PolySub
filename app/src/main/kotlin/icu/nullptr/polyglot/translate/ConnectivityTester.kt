@@ -1,6 +1,6 @@
 package icu.nullptr.polyglot.translate
 
-import icu.nullptr.polyglot.module
+import icu.nullptr.polyglot.core.PolyglotRuntime
 
 object ConnectivityTester {
     const val TEST_TEXT = "This is a test message for PolyglotYT connectivity."
@@ -14,7 +14,7 @@ object ConnectivityTester {
                 text = TEST_TEXT,
                 context = TEST_CONTEXT,
                 sourceLanguage = TEST_SOURCE_LANGUAGE,
-                timeoutMs = module.config.requestTimeoutMs.coerceIn(
+                timeoutMs = PolyglotRuntime.config.requestTimeoutMs.coerceIn(
                     TranslationManager.MIN_TIMEOUT_MS,
                     TEST_TIMEOUT_MS,
                 ),

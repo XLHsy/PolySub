@@ -1,7 +1,7 @@
 package icu.nullptr.polyglot.translate
 
 import icu.nullptr.polyglot.captions.CaptionCue
-import icu.nullptr.polyglot.module
+import icu.nullptr.polyglot.core.PolyglotRuntime
 import icu.nullptr.polyglot.translate.providers.MicrosoftTranslator
 import icu.nullptr.polyglot.translate.providers.OpenAICompatibleTranslator
 import icu.nullptr.polyglot.translate.providers.YouTubeCommentTranslator
@@ -59,7 +59,7 @@ object TranslationManager {
     private fun translateWithRetry(text: String, context: String, sourceLanguage: String): String {
         var attempt = 0
         var lastError: Throwable? = null
-        val maxRetries = module.config.maxRetries.coerceAtLeast(0)
+        val maxRetries = PolyglotRuntime.config.maxRetries.coerceAtLeast(0)
 
         while (attempt <= maxRetries) {
             runCatching {
@@ -67,7 +67,7 @@ object TranslationManager {
                     text = text,
                     context = context,
                     sourceLanguage = sourceLanguage,
-                    timeoutMs = module.config.requestTimeoutMs.coerceAtLeast(MIN_TIMEOUT_MS),
+                    timeoutMs = PolyglotRuntime.config.requestTimeoutMs.coerceAtLeast(MIN_TIMEOUT_MS),
                 )
             }.onFailure { error ->
                 lastError = error
@@ -107,7 +107,7 @@ object TranslationManager {
         val request = TranslationRequest(
             texts = listOf(text),
             sourceLanguage = normalizedSourceLanguage(sourceLanguage),
-            targetLanguage = module.config.targetLanguage,
+            targetLanguage = PolyglotRuntime.config.targetLanguage,
             context = context,
             timeoutMs = timeoutMs,
         )
@@ -115,7 +115,7 @@ object TranslationManager {
     }
 
     private fun translator(): Translator =
-        when (module.config.provider.lowercase(Locale.ROOT)) {
+        when (PolyglotRuntime.config.provider.lowercase(Locale.ROOT)) {
             "openai", "openai-compatible", "custom" -> OpenAICompatibleTranslator
             "microsoft" -> MicrosoftTranslator
             else -> YouTubeCommentTranslator
@@ -126,9 +126,9 @@ object TranslationManager {
 
     private fun requestKey(text: String, sourceLanguage: String): String =
         listOf(
-            module.config.provider,
+            PolyglotRuntime.config.provider,
             normalizedSourceLanguage(sourceLanguage),
-            module.config.targetLanguage,
+            PolyglotRuntime.config.targetLanguage,
             text,
         ).joinToString(separator = "\n")
 

@@ -1,5 +1,6 @@
 package icu.nullptr.polyglot.youtube
 
+import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Handler
@@ -22,6 +23,8 @@ object MediaSessionHook : BaseHook {
     private var latestState: PlaybackState? = null
     @Volatile
     private var loopTarget: CaptionCue? = null
+    @Volatile
+    private var lastMediaIdentity: String = ""
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val loopTicker = object : Runnable {
@@ -65,6 +68,28 @@ object MediaSessionHook : BaseHook {
             rememberSession(session)
             if (state != null) {
                 latestState = state
+            }
+        }
+
+        findAndHookAfter(
+            clazz = MediaSession::class.java,
+            methodName = "setMetadata",
+            MediaMetadata::class.java,
+        ) { chain, _ ->
+            val session = chain.thisObject as? MediaSession ?: return@findAndHookAfter
+            rememberSession(session)
+            val meta = chain.getArg(0) as? MediaMetadata ?: return@findAndHookAfter
+            val id = meta.getString(MediaMetadata.METADATA_KEY_MEDIA_ID).orEmpty()
+            val title = meta.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
+            val dur = meta.getLong(MediaMetadata.METADATA_KEY_DURATION)
+            val identity = "$id|$title|$dur"
+            if (title.isNotBlank() && identity != lastMediaIdentity) {
+                val hadPrevious = lastMediaIdentity.isNotBlank()
+                lastMediaIdentity = identity
+                if (hadPrevious) {
+                    setLoopCue(null)
+                    CaptionHook.onHostVideoChanged("media_metadata")
+                }
             }
         }
 

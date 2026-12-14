@@ -9,7 +9,9 @@ import android.graphics.Typeface
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -36,6 +38,9 @@ object PlayerControlsHook : BaseHook {
     private val translateButtons = WeakHashMap<View, View>()
     private val lrFloatingBars = WeakHashMap<View, View>()
     private val boundSubtitleButtons = WeakHashMap<View, Boolean>()
+    private var savedDragDx = 0f
+    private var savedDragDy = 0f
+    private var isCapsuleCollapsed = false
 
     override fun install(dexkit: DexKitBridge): Int {
         findAndHookAfter(
@@ -136,25 +141,29 @@ object PlayerControlsHook : BaseHook {
             ?: overlayHost.findViewWithTag<View>(LR_BAR_TAG)?.also { lrFloatingBars[subtitleButton] = it }
         if (existing != null) return
 
-        val bar = createFloatingLrBar(overlayHost.context, subtitleButton)
+        val bar = createFloatingLrBar(overlayHost, subtitleButton)
         val lp = when (overlayHost) {
             is RelativeLayout -> RelativeLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
                 addRule(RelativeLayout.ALIGN_PARENT_START)
-                addRule(RelativeLayout.CENTER_VERTICAL)
+                addRule(RelativeLayout.ALIGN_PARENT_BOTTOM)
                 marginStart = overlayHost.context.dp(12f)
+                bottomMargin = overlayHost.context.dp(46f)
             }
             is FrameLayout -> FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.START or Gravity.CENTER_VERTICAL,
+                Gravity.START or Gravity.BOTTOM,
             ).apply {
                 marginStart = overlayHost.context.dp(12f)
+                bottomMargin = overlayHost.context.dp(46f)
             }
             else -> return
         }
+        bar.translationX = savedDragDx
+        bar.translationY = savedDragDy
         overlayHost.addView(bar, lp)
         lrFloatingBars[subtitleButton] = bar
     }
@@ -176,15 +185,76 @@ object PlayerControlsHook : BaseHook {
         return candidate
     }
 
-    private fun createFloatingLrBar(ctx: Context, subtitleButton: View): View {
-        val capsule = LinearLayout(ctx).apply {
+    private fun createFloatingLrBar(overlayHost: ViewGroup, subtitleButton: View): View {
+        val ctx = overlayHost.context
+        val capsule = object : LinearLayout(ctx) {
+            private var downRawX = 0f
+            private var downRawY = 0f
+            private var startTx = 0f
+            private var startTy = 0f
+            private var dragging = false
+            private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+
+            override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downRawX = ev.rawX
+                        downRawY = ev.rawY
+                        startTx = translationX
+                        startTy = translationY
+                        dragging = false
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (kotlin.math.hypot(ev.rawX - downRawX, ev.rawY - downRawY) > slop) {
+                            dragging = true
+                            parent?.requestDisallowInterceptTouchEvent(true)
+                            return true
+                        }
+                    }
+                }
+                return super.onInterceptTouchEvent(ev)
+            }
+
+            override fun onTouchEvent(ev: MotionEvent): Boolean {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = ev.rawX - downRawX
+                        val dy = ev.rawY - downRawY
+                        if (!dragging && kotlin.math.hypot(dx, dy) > slop) {
+                            dragging = true
+                            parent?.requestDisallowInterceptTouchEvent(true)
+                        }
+                        if (dragging) {
+                            val maxRight = (overlayHost.width - width - left).toFloat().coerceAtLeast(0f)
+                            val minLeft = (-left).toFloat().coerceAtMost(0f)
+                            val maxBottom = (overlayHost.height - height - top).toFloat().coerceAtLeast(0f)
+                            val minTop = (-top).toFloat().coerceAtMost(0f)
+                            translationX = (startTx + dx).coerceIn(minLeft, maxRight)
+                            translationY = (startTy + dy).coerceIn(minTop, maxBottom)
+                            savedDragDx = translationX
+                            savedDragDy = translationY
+                            return true
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (dragging) {
+                            dragging = false
+                            return true
+                        }
+                    }
+                }
+                return super.onTouchEvent(ev)
+            }
+        }.apply {
             tag = LR_BAR_TAG
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = roundedBg(0xCC141822.toInt(), ctx.dp(18f), strokeColor = 0x38FFFFFF, strokeWidth = ctx.dp(1f))
-            setPadding(ctx.dp(6f), ctx.dp(4f), ctx.dp(6f), ctx.dp(4f))
+            background = roundedBg(0xD4141822.toInt(), ctx.dp(18f), strokeColor = 0x38FFFFFF, strokeWidth = ctx.dp(1f))
+            setPadding(ctx.dp(6f), ctx.dp(3f), ctx.dp(6f), ctx.dp(3f))
             elevation = ctx.dp(4f).toFloat()
         }
+
+        val expandableChildren = ArrayList<View>()
 
         fun miniBtn(iconText: String, accentColor: Int = Color.WHITE, onClick: (TextView) -> Unit): TextView =
             TextView(ctx).apply {
@@ -193,16 +263,54 @@ object PlayerControlsHook : BaseHook {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                setPadding(ctx.dp(7f), ctx.dp(5f), ctx.dp(7f), ctx.dp(5f))
+                setPadding(ctx.dp(6f), ctx.dp(4f), ctx.dp(6f), ctx.dp(4f))
                 setOnClickListener { onClick(this) }
             }
 
-        capsule.addView(miniBtn("⏮") {
+        fun applyCollapsedState() {
+            for (v in expandableChildren) {
+                v.visibility = if (isCapsuleCollapsed) View.GONE else View.VISIBLE
+            }
+        }
+
+        val mainBadge = miniBtn("🎓", accentColor = 0xFFFFD54F.toInt()) {
+            if (isCapsuleCollapsed) {
+                isCapsuleCollapsed = false
+                applyCollapsedState()
+            } else {
+                ctx.findActivity()?.let { act ->
+                    TranscriptDialog.showQuickLearningPanel(act) {
+                        translateButtons[subtitleButton]?.let { tb ->
+                            syncTranslateButtonState(subtitleButton, tb)
+                        }
+                    }
+                }
+            }
+        }.apply {
+            setOnLongClickListener {
+                ctx.findActivity()?.let { act ->
+                    TranscriptDialog.showQuickLearningPanel(act) {
+                        translateButtons[subtitleButton]?.let { tb ->
+                            syncTranslateButtonState(subtitleButton, tb)
+                        }
+                    }
+                }
+                true
+            }
+        }
+        capsule.addView(mainBadge)
+
+        fun addExpandable(view: View) {
+            expandableChildren += view
+            capsule.addView(view)
+        }
+
+        addExpandable(miniBtn("⏮") {
             if (MediaSessionHook.jumpRelativeCue(-1) == null) {
                 Toast.makeText(ctx, "请先开启视频 CC 字幕", Toast.LENGTH_SHORT).show()
             }
         })
-        capsule.addView(miniBtn("🔄") {
+        addExpandable(miniBtn("🔄") {
             if (MediaSessionHook.jumpRelativeCue(0) == null) {
                 Toast.makeText(ctx, "请先开启视频 CC 字幕", Toast.LENGTH_SHORT).show()
             }
@@ -218,26 +326,22 @@ object PlayerControlsHook : BaseHook {
         MediaSessionHook.addLoopListener { active ->
             loopChip.setTextColor(if (active != null) 0xFFFFD54F.toInt() else Color.WHITE)
         }
-        capsule.addView(loopChip)
+        addExpandable(loopChip)
 
-        capsule.addView(miniBtn("⏭") {
+        addExpandable(miniBtn("⏭") {
             if (MediaSessionHook.jumpRelativeCue(+1) == null) {
                 Toast.makeText(ctx, "请先开启视频 CC 字幕", Toast.LENGTH_SHORT).show()
             }
         })
-        capsule.addView(miniBtn("📜", accentColor = 0xFF81D4FA.toInt()) {
+        addExpandable(miniBtn("📜", accentColor = 0xFF81D4FA.toInt()) {
             ctx.findActivity()?.let { act -> TranscriptDialog.show(act) }
         })
-        capsule.addView(miniBtn("🎓", accentColor = 0xFFFFD54F.toInt()) {
-            ctx.findActivity()?.let { act ->
-                TranscriptDialog.showQuickLearningPanel(act) {
-                    translateButtons[subtitleButton]?.let { tb ->
-                        syncTranslateButtonState(subtitleButton, tb)
-                    }
-                }
-            }
+        addExpandable(miniBtn("‹", accentColor = 0xFF90A4AE.toInt()) {
+            isCapsuleCollapsed = true
+            applyCollapsedState()
         })
 
+        applyCollapsedState()
         return capsule
     }
 

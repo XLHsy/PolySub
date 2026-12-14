@@ -3,6 +3,7 @@ package icu.nullptr.polyglot.youtube.settings
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -13,6 +14,7 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import icu.nullptr.polyglot.R
+import icu.nullptr.polyglot.core.PolyglotBridge
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.translate.ConnectivityTestResult
 import icu.nullptr.polyglot.translate.ConnectivityTester
@@ -243,6 +245,17 @@ internal class NativeSettingsPage(
     private fun handleSettingsAction(action: SettingsAction) {
         when (action) {
             SettingsAction.TestConnectivity -> testConnectivity()
+            SettingsAction.OpenManagerApp -> {
+                runCatching {
+                    val intent = Intent().apply {
+                        setClassName(PolyglotBridge.MODULE_PACKAGE, "icu.nullptr.polyglot.ui.MainActivity")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    dialogContext().startActivity(intent)
+                }.onFailure {
+                    Toast.makeText(dialogContext(), "请从桌面打开 PolyglotYT 管理应用", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 

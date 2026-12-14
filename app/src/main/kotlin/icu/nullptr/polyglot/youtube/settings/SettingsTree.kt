@@ -3,6 +3,7 @@ package icu.nullptr.polyglot.youtube.settings
 import android.text.InputType
 import icu.nullptr.polyglot.R
 import icu.nullptr.polyglot.core.ConfigManager
+import icu.nullptr.polyglot.core.PolyglotRuntime
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.settings.SettingsOption
 import icu.nullptr.polyglot.settings.SettingsOptions
@@ -20,6 +21,22 @@ internal object PolyglotSettingsTree {
                     checked = { module.config.enabled },
                     summary = { SettingsOptions.enabledSummary(module.config.enabled) },
                     onChanged = { module.config.enabled = it },
+                ),
+                ActionSettingsNode(
+                    key = "$ENTRY_KEY.open_manager_app",
+                    title = "英语生词本与云同步管理",
+                    icon = SettingsIcon.Entry,
+                    summary = { "当前词库 ${PolyglotRuntime.vocab.activeCount()} 词 · 点击打开独立管理 App" },
+                    action = SettingsAction.OpenManagerApp,
+                ),
+                SelectionSettingsNode(
+                    key = "$ENTRY_KEY.learning_mode",
+                    title = "英语字幕学习模式",
+                    icon = SettingsIcon.Subtitle,
+                    options = SettingsOptions.learningModes,
+                    selectedValue = { module.config.learningMode },
+                    selectedLabel = { SettingsOptions.learningModeLabel(module.config.learningMode) },
+                    onSelected = { module.config.learningMode = it },
                 ),
                 ActionSettingsNode(
                     key = "$ENTRY_KEY.test_connectivity",
@@ -181,6 +198,7 @@ internal data class ActionSettingsNode(
 
 internal enum class SettingsAction {
     TestConnectivity,
+    OpenManagerApp,
 }
 
 internal fun SettingsNode.summary(): CharSequence? =

@@ -3,6 +3,8 @@ package icu.nullptr.polyglot.ui
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.text.Editable
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -141,6 +143,16 @@ class SyncTabView(context: Context) : ScrollView(context) {
         gistIdInput = UiKit.inputField(context, "首次留空自动创建，多设备填同一个 ID", cfg.gistId)
         gistPanel.addView(gistIdInput)
         configCard.addView(gistPanel)
+
+        listOf(urlInput, userInput, passInput, pathInput, gistTokenInput, gistIdInput).forEach { field ->
+            field.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) {
+                    saveInputs()
+                }
+            })
+        }
 
         container.addView(configCard)
 

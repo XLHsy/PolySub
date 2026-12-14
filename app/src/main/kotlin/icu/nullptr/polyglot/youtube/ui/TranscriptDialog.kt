@@ -14,6 +14,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
+import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -124,6 +125,8 @@ object TranscriptDialog {
         root.addView(filterRow)
 
         val filtered = ArrayList<CaptionCue>(allCues)
+        var isFlinging = false
+        var refreshScheduled = false
         val listView = ListView(activity).apply {
             divider = ColorDrawable(0x18FFFFFF)
             dividerHeight = activity.dp(1f)
@@ -132,6 +135,8 @@ object TranscriptDialog {
                 (dm.heightPixels * 0.58f).toInt(),
             ).apply { topMargin = activity.dp(10f) }
         }
+
+        lateinit var scheduleNotify: () -> Unit
 
         val adapter = object : BaseAdapter() {
             override fun getCount(): Int = filtered.size
@@ -214,11 +219,15 @@ object TranscriptDialog {
                 if (!trans.isNullOrBlank()) {
                     transView.text = trans
                     transView.visibility = View.VISIBLE
+                } else if (PolyglotRuntime.config.learningMode == ConfigManager.LEARNING_SEMI_IMMERSIVE) {
+                    transView.visibility = View.GONE
                 } else {
-                    transView.text = "翻译加载中…"
+                    transView.text = if (isFlinging) "…" else "翻译加载中…"
                     transView.visibility = View.VISIBLE
-                    CaptionHook.ensureCueTranslated(normText) {
-                        notifyDataSetChanged()
+                    if (!isFlinging) {
+                        CaptionHook.ensureCueTranslated(normText) {
+                            scheduleNotify()
+                        }
                     }
                 }
 
@@ -231,6 +240,35 @@ object TranscriptDialog {
                 return row
             }
         }
+
+        scheduleNotify = {
+            if (!refreshScheduled && dialog.isShowing) {
+                refreshScheduled = true
+                listView.postDelayed({
+                    refreshScheduled = false
+                    if (dialog.isShowing) {
+                        adapter.notifyDataSetChanged()
+                    }
+                }, 280L)
+            }
+        }
+
+        listView.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {
+                val wasFling = isFlinging
+                isFlinging = scrollState == AbsListView.OnScrollListener.SCROLL_STATE_FLING
+                if (wasFling && scrollState == AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
+                    adapter.notifyDataSetChanged()
+                }
+            }
+
+            override fun onScroll(
+                view: AbsListView?,
+                firstVisibleItem: Int,
+                visibleItemCount: Int,
+                totalItemCount: Int,
+            ) = Unit
+        })
 
         listView.adapter = adapter
 

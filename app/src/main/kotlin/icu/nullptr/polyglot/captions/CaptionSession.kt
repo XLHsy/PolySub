@@ -1,15 +1,26 @@
 package icu.nullptr.polyglot.captions
 
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 class CaptionSession {
-    private val translations = ConcurrentHashMap<String, String>()
+    // Bounded LRU translation cache (preserved across same-language video switches so common lines don't re-request)
+    private val translations: MutableMap<String, String> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, String>(256, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+                size > MAX_TRANSLATION_CACHE_SIZE
+        },
+    )
+
     private val observedCues = ConcurrentHashMap<String, CaptionCue>()
     private val renderedTexts = ConcurrentHashMap<String, Long>()
     private val revealedMasks = ConcurrentHashMap.newKeySet<String>()
     private val recordedEncounterPairs = ConcurrentHashMap.newKeySet<String>()
     private val observedCueCounter = AtomicInteger(0)
+
+    @Volatile
+    private var lastTimelineSignature = ""
 
     fun translationFor(original: String?): String? {
         if (original == null) return null
@@ -33,13 +44,17 @@ class CaptionSession {
     fun fullCueContaining(fragment: String?): String? {
         val normalized = normalize(fragment.orEmpty())
         if (normalized.isEmpty()) return null
+        var bestMatch: String? = null
         for (cue in observedCues.values) {
             val cueText = cue.normalizedText()
-            if (cueText == normalized || cueText.contains(normalized)) {
-                return cueText
+            if (cueText == normalized) return cueText
+            if (cueText.contains(normalized)) {
+                if (bestMatch == null || cueText.length > bestMatch.length) {
+                    bestMatch = cueText
+                }
             }
         }
-        return normalized
+        return bestMatch ?: normalized
     }
 
     fun putTranslation(original: String?, translated: String?) {
@@ -64,13 +79,51 @@ class CaptionSession {
         return fresh
     }
 
+    /** Clears everything (used when source language itself changes). */
     fun clear() {
         translations.clear()
+        resetVideoTimeline()
+    }
+
+    /** Clears only the current video's timeline & per-video masks/encounters, keeping LRU translations. */
+    fun resetVideoTimeline() {
         observedCues.clear()
         renderedTexts.clear()
         revealedMasks.clear()
         recordedEncounterPairs.clear()
         observedCueCounter.set(0)
+        lastTimelineSignature = ""
+    }
+
+    /**
+     * Called when YouTube builds a complete timeline object. If the timeline signature differs
+     * from the current video's timeline, resets old video cues first so two videos never mix!
+     */
+    fun replaceOrObserveTimeline(cues: List<CaptionCue>): List<CaptionCue> {
+        if (cues.isEmpty()) return emptyList()
+        val headSig = cues.take(4).joinToString("|") { "${it.startMs}:${it.normalizedText()}" } + "#${cues.size}"
+        if (lastTimelineSignature.isNotEmpty() && lastTimelineSignature != headSig) {
+            observedCues.clear()
+            revealedMasks.clear()
+            recordedEncounterPairs.clear()
+            observedCueCounter.set(0)
+        } else if (lastTimelineSignature.isEmpty() && observedCues.isNotEmpty()) {
+            // Transitioning from partial overlay cues of previous video to a fresh full timeline
+            val firstNewStart = cues.first().startMs
+            val existingStarts = observedCues.values.map { it.startMs }.filter { it >= 0L }
+            if (existingStarts.isNotEmpty() && existingStarts.max() > firstNewStart + 15_000L) {
+                val sampleNewTexts = cues.take(5).mapTo(HashSet()) { it.normalizedText() }
+                val overlap = observedCues.values.any { it.normalizedText() in sampleNewTexts }
+                if (!overlap) {
+                    observedCues.clear()
+                    revealedMasks.clear()
+                    recordedEncounterPairs.clear()
+                    observedCueCounter.set(0)
+                }
+            }
+        }
+        lastTimelineSignature = headSig
+        return observeNewCues(cues)
     }
 
     fun observeCue(cue: CaptionCue): Boolean {
@@ -93,6 +146,11 @@ class CaptionSession {
         return newCues
     }
 
+    fun untranslatedCues(limit: Int = 60): List<CaptionCue> =
+        timelineCuesSorted()
+            .filter { translations[it.normalizedText()] == null }
+            .take(limit)
+
     fun timelineCuesSorted(): List<CaptionCue> {
         val timed = observedCues.values
             .filter { it.startMs >= 0L && it.normalizedText().isNotEmpty() }
@@ -102,14 +160,25 @@ class CaptionSession {
                 .filter { it.normalizedText().isNotEmpty() }
                 .distinctBy { it.normalizedText() }
         }
-        // Deduplicate cues with identical startMs & text
+        // Deduplicate & collapse rolling ASR prefix fragments (e.g. "we are" -> "we are building")
         val result = ArrayList<CaptionCue>(timed.size)
         for (cue in timed) {
+            val norm = cue.normalizedText()
             val last = result.lastOrNull()
-            if (last != null && kotlin.math.abs(last.startMs - cue.startMs) < 150L &&
-                last.normalizedText() == cue.normalizedText()
-            ) {
-                continue
+            if (last != null) {
+                val lastNorm = last.normalizedText()
+                if (kotlin.math.abs(last.startMs - cue.startMs) < 180L && lastNorm == norm) {
+                    continue
+                }
+                // Collapse rolling ASR prefix fragment into the fuller line
+                if (cue.startMs - last.startMs in 0L..3_200L &&
+                    norm.length > lastNorm.length &&
+                    norm.startsWith(lastNorm, ignoreCase = true)
+                ) {
+                    val resolvedEnd = if (cue.endMs > cue.startMs) cue.endMs else (cue.startMs + 3_500L)
+                    result[result.lastIndex] = cue.copy(startMs = last.startMs, endMs = resolvedEnd)
+                    continue
+                }
             }
             val resolvedEnd = if (cue.endMs > cue.startMs) cue.endMs else (cue.startMs + 3_500L)
             result += cue.copy(endMs = resolvedEnd)
@@ -118,7 +187,7 @@ class CaptionSession {
         for (i in 0 until result.size - 1) {
             val cur = result[i]
             val next = result[i + 1]
-            if (cur.endMs > next.startMs && next.startMs > cur.startMs + 300L) {
+            if (cur.endMs > next.startMs && next.startMs > cur.startMs + 250L) {
                 result[i] = cur.copy(endMs = next.startMs)
             }
         }
@@ -156,6 +225,7 @@ class CaptionSession {
 
     private companion object {
         const val RENDERED_TEXT_LOG_INTERVAL_MS = 30_000L
+        const val MAX_TRANSLATION_CACHE_SIZE = 2_000
     }
 
     data class CaptionTranslation(

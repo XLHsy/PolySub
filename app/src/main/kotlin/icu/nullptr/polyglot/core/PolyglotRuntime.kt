@@ -28,6 +28,7 @@ object PolyglotBridge {
     const val KEY_CONFIG_JSON = "config_json"
     const val KEY_CONFIG_UPDATED_AT = "config_updated_at"
     const val KEY_VOCAB_JSON = "vocab_json"
+    const val KEY_VOCAB_USE_STREAM = "vocab_use_stream"
     const val KEY_VOCAB_VERSION = "vocab_version"
     const val KEY_CLIENT_VOCAB_VERSION = "client_vocab_version"
     const val KEY_WORDS_ARRAY = "words_array"

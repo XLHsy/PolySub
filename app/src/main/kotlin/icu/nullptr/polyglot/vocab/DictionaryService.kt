@@ -40,6 +40,8 @@ object DictionaryService {
     private var tts: TextToSpeech? = null
     @Volatile
     private var ttsReady = false
+    @Volatile
+    private var activePlayer: MediaPlayer? = null
 
     fun lookupWordAsync(
         rawWord: String,
@@ -51,13 +53,20 @@ object DictionaryService {
         if (cleaned.isEmpty()) return
 
         lookupExecutor.execute {
-            val lemma = EnglishLemmatizer.primaryLemma(cleaned)
+            val candidateLemma = EnglishLemmatizer.primaryLemma(cleaned)
             val saved = PolyglotRuntime.vocab.findActive(cleaned)
-            val builtIn = BuiltInLexicon.lookup(cleaned)
 
-            // Fetch Free Dictionary API (phonetic, audio, English definitions)
-            val dictInfo = fetchFreeDictionaryInfo(lemma)
-                ?: if (lemma != cleaned) fetchFreeDictionaryInfo(cleaned) else null
+            // Fetch Free Dictionary API (verify reduced lemma against real dictionary; snap back to cleaned if lemma 404s & cleaned 200s!)
+            val lemmaDict = fetchFreeDictionaryInfo(candidateLemma)
+            val rawDict = if (lemmaDict == null && candidateLemma != cleaned) fetchFreeDictionaryInfo(cleaned) else null
+            val dictInfo = lemmaDict ?: rawDict
+            val lemma = when {
+                saved != null -> saved.word
+                lemmaDict != null -> candidateLemma
+                rawDict != null -> cleaned
+                else -> candidateLemma
+            }
+            val builtIn = BuiltInLexicon.lookup(lemma) ?: BuiltInLexicon.lookup(cleaned)
 
             val phonetic = saved?.phonetic?.takeIf { it.isNotBlank() }
                 ?: dictInfo?.phonetic?.takeIf { it.isNotBlank() }
@@ -205,9 +214,10 @@ object DictionaryService {
     }
 
     fun speakWord(context: Context, word: String, audioUrl: String = "") {
+        stopActiveAudio()
         if (audioUrl.isNotBlank()) {
             val playedMp3 = runCatching {
-                MediaPlayer().apply {
+                val mp = MediaPlayer().apply {
                     setAudioAttributes(
                         AudioAttributes.Builder()
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -216,19 +226,36 @@ object DictionaryService {
                     )
                     setDataSource(audioUrl)
                     setOnPreparedListener { it.start() }
-                    setOnCompletionListener { it.release() }
-                    setOnErrorListener { mp, _, _ ->
-                        mp.release()
+                    setOnCompletionListener { player ->
+                        if (activePlayer === player) activePlayer = null
+                        runCatching { player.release() }
+                    }
+                    setOnErrorListener { player, _, _ ->
+                        if (activePlayer === player) activePlayer = null
+                        runCatching { player.release() }
                         speakWithTts(context, word)
                         true
                     }
                     prepareAsync()
                 }
+                activePlayer = mp
                 true
             }.getOrDefault(false)
             if (playedMp3) return
         }
         speakWithTts(context, word)
+    }
+
+    private fun stopActiveAudio() {
+        val prev = activePlayer
+        activePlayer = null
+        if (prev != null) {
+            runCatching {
+                if (prev.isPlaying) prev.stop()
+            }
+            runCatching { prev.release() }
+        }
+        runCatching { tts?.stop() }
     }
 
     private fun speakWithTts(context: Context, word: String) {

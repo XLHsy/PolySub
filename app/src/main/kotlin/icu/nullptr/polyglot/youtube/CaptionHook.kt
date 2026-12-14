@@ -62,6 +62,7 @@ object CaptionHook : BaseHook {
         }
 
         PolyglotRuntime.addStateChangeListener {
+            backfillUntranslatedIfNeeded()
             refreshAllVisibleRenderers(source = "state_change")
         }
 
@@ -102,6 +103,38 @@ object CaptionHook : BaseHook {
             if (onDone != null) {
                 mainHandler.post { onDone() }
             }
+        }
+    }
+
+    fun onHostVideoChanged(source: String) {
+        logD(name, "Resetting video caption timeline due to $source")
+        session.resetVideoTimeline()
+        MediaSessionHook.setLoopCue(null)
+        synchronized(rendererStates) {
+            rendererStates.clear()
+        }
+        rendererSequence.set(0L)
+    }
+
+    fun backfillUntranslatedIfNeeded() {
+        val cfg = PolyglotRuntime.config
+        if (!cfg.enabled || cfg.learningMode == ConfigManager.LEARNING_SEMI_IMMERSIVE) return
+
+        // Prioritize currently visible renderers first, then nearby timeline cues
+        val visibleTexts = synchronized(rendererStates) {
+            rendererStates.values.map { it.normalizedText }.filter { it.isNotEmpty() }
+        }
+        for (txt in visibleTexts) {
+            requestTranslation(session.fullCueContaining(txt) ?: txt, source = "mode_backfill")
+        }
+
+        val allCues = session.timelineCuesSorted()
+        if (allCues.isEmpty()) return
+        val curIdx = currentCueIndex(allCues).coerceAtLeast(0)
+        val windowStart = (curIdx - 2).coerceAtLeast(0)
+        val windowEnd = (curIdx + 18).coerceAtMost(allCues.lastIndex)
+        for (i in windowStart..windowEnd) {
+            requestTranslation(allCues[i].normalizedText(), source = "mode_backfill")
         }
     }
 
@@ -333,7 +366,7 @@ object CaptionHook : BaseHook {
                 ),
             )
         }
-        return session.observeNewCues(cues)
+        return session.replaceOrObserveTimeline(cues)
     }
 
     private fun observeCueList(arg: Any?): List<CaptionCue> {
@@ -444,9 +477,14 @@ object CaptionHook : BaseHook {
     }
 
     private fun observeCaptionTrack(track: Any?, source: String) {
-        if (!CaptionLanguageState.updateFromCaptionTrack(track, source)) return
+        val update = CaptionLanguageState.observeCaptionTrack(track, source)
+        if (!update.languageChanged && !update.trackChanged) return
 
-        session.clear()
+        if (update.languageChanged) {
+            session.clear()
+        } else {
+            session.resetVideoTimeline()
+        }
         MediaSessionHook.setLoopCue(null)
         synchronized(rendererStates) {
             rendererStates.clear()

@@ -6,6 +6,11 @@ import java.lang.reflect.Modifier
 import java.util.Locale
 
 object CaptionLanguageState {
+    data class TrackUpdate(
+        val languageChanged: Boolean,
+        val trackChanged: Boolean,
+    )
+
     private const val TAG = "CaptionLanguageState"
     private const val AUTO_LANGUAGE = "auto"
     private const val DISABLE_CAPTIONS_OPTION = "DISABLE_CAPTIONS_OPTION"
@@ -16,25 +21,38 @@ object CaptionLanguageState {
     @Volatile
     private var sourceLanguage = AUTO_LANGUAGE
 
+    @Volatile
+    private var lastTrackSignature = ""
+
     fun currentSourceLanguage(): String =
         sourceLanguage.ifBlank { AUTO_LANGUAGE }
 
-    fun updateFromCaptionTrack(track: Any?, source: String): Boolean {
-        val info = CaptionTrackInfo.from(track) ?: return false
-        if (info.isPseudoOption) return false
+    fun observeCaptionTrack(track: Any?, source: String): TrackUpdate {
+        val info = CaptionTrackInfo.from(track) ?: return TrackUpdate(false, false)
+        if (info.isPseudoOption) return TrackUpdate(false, false)
 
-        val language = info.languageCode ?: return false
-        val previous = sourceLanguage
-        if (previous == language) return false
+        val prevSig = lastTrackSignature
+        val trackChanged = info.signature.isNotBlank() && info.signature != prevSig
+        if (info.signature.isNotBlank()) {
+            lastTrackSignature = info.signature
+        }
 
-        sourceLanguage = language
-        logD(TAG, "Detected YouTube caption language: $previous -> $language from $source")
-        return true
+        val language = info.languageCode ?: return TrackUpdate(false, trackChanged)
+        val previousLang = sourceLanguage
+        val langChanged = previousLang != language
+        if (langChanged) {
+            sourceLanguage = language
+            logD(TAG, "Detected YouTube caption language: $previousLang -> $language from $source")
+        } else if (trackChanged) {
+            logD(TAG, "Detected YouTube caption track switch ($language) from $source")
+        }
+        return TrackUpdate(languageChanged = langChanged, trackChanged = trackChanged)
     }
 
     private data class CaptionTrackInfo(
         val languageCode: String?,
         val isPseudoOption: Boolean,
+        val signature: String,
     ) {
         companion object {
             fun from(track: Any?): CaptionTrackInfo? {
@@ -52,6 +70,7 @@ object CaptionLanguageState {
                 return CaptionTrackInfo(
                     languageCode = directLanguage ?: vssLanguage,
                     isPseudoOption = isPseudoOption,
+                    signature = strings.joinToString("|"),
                 )
             }
         }

@@ -25,6 +25,11 @@ class VocabRepository(
     private val versionCounter = AtomicLong(1L)
     private var lastSyncedProviderVersion = -1L
 
+    @Volatile
+    private var cachedPhrasesVersion = -1L
+    @Volatile
+    private var cachedActivePhrases: List<VocabEntry> = emptyList()
+
     init {
         loadFromDisk()
     }
@@ -65,6 +70,19 @@ class VocabRepository(
         val entry = findActive(rawToken) ?: return null
         if (entry.mastered && !includeMastered) return null
         return entry
+    }
+
+    fun activePhrases(includeMastered: Boolean): List<VocabEntry> {
+        val ver = versionCounter.get()
+        var phrases = cachedActivePhrases
+        if (cachedPhrasesVersion != ver) {
+            phrases = entries.values
+                .filter { !it.deleted && ' ' in it.word }
+                .sortedByDescending { it.word.length }
+            cachedActivePhrases = phrases
+            cachedPhrasesVersion = ver
+        }
+        return if (includeMastered) phrases else phrases.filter { !it.mastered }
     }
 
     fun upsert(
@@ -302,22 +320,24 @@ class VocabRepository(
         if (!isHostProcess) return false
         var changed = false
 
-        // 1. Push dirty entries if any
+        // 1. Push dirty entries if any (chunked in batches of 250 to stay well below Binder 1MB limit)
         if (dirtyKeysForHostPush.isNotEmpty()) {
             val snapshotKeys = dirtyKeysForHostPush.toList()
             val dirtyEntries = snapshotKeys.mapNotNull { entries[it] }
             if (dirtyEntries.isNotEmpty()) {
-                val ok = runCatching {
-                    context.contentResolver.call(
-                        PolyglotBridge.BASE_URI,
-                        PolyglotBridge.METHOD_MERGE_VOCAB,
-                        null,
-                        Bundle().apply {
-                            putString(PolyglotBridge.KEY_VOCAB_JSON, gson.toJson(dirtyEntries))
-                        },
-                    ) != null
-                }.getOrDefault(false)
-                if (ok) {
+                val allOk = dirtyEntries.chunked(250).all { chunk ->
+                    runCatching {
+                        context.contentResolver.call(
+                            PolyglotBridge.BASE_URI,
+                            PolyglotBridge.METHOD_MERGE_VOCAB,
+                            null,
+                            Bundle().apply {
+                                putString(PolyglotBridge.KEY_VOCAB_JSON, gson.toJson(chunk))
+                            },
+                        ) != null
+                    }.getOrDefault(false)
+                }
+                if (allOk) {
                     dirtyKeysForHostPush.removeAll(snapshotKeys.toSet())
                 }
             }
@@ -364,7 +384,17 @@ class VocabRepository(
         }.getOrNull() ?: return false
 
         val remoteVersion = reply.getLong(PolyglotBridge.KEY_VOCAB_VERSION, -1L)
-        val remoteVocabJson = reply.getString(PolyglotBridge.KEY_VOCAB_JSON).orEmpty()
+        val useStream = reply.getBoolean(PolyglotBridge.KEY_VOCAB_USE_STREAM, false)
+        val remoteVocabJson = if (useStream) {
+            runCatching {
+                context.contentResolver.openInputStream(PolyglotBridge.VOCAB_URI)
+                    ?.bufferedReader(Charsets.UTF_8)
+                    ?.use { it.readText() }
+                    .orEmpty()
+            }.getOrDefault("")
+        } else {
+            reply.getString(PolyglotBridge.KEY_VOCAB_JSON).orEmpty()
+        }
         if (remoteVocabJson.isNotBlank()) {
             val remoteList = parseEntriesJson(remoteVocabJson)
             // If local host had words before Provider ever synced, push any purely local words back up!
@@ -375,15 +405,17 @@ class VocabRepository(
                 changed = true
             }
             if (localOnly.isNotEmpty()) {
-                runCatching {
-                    context.contentResolver.call(
-                        PolyglotBridge.BASE_URI,
-                        PolyglotBridge.METHOD_MERGE_VOCAB,
-                        null,
-                        Bundle().apply {
-                            putString(PolyglotBridge.KEY_VOCAB_JSON, gson.toJson(localOnly))
-                        },
-                    )
+                for (chunk in localOnly.chunked(250)) {
+                    runCatching {
+                        context.contentResolver.call(
+                            PolyglotBridge.BASE_URI,
+                            PolyglotBridge.METHOD_MERGE_VOCAB,
+                            null,
+                            Bundle().apply {
+                                putString(PolyglotBridge.KEY_VOCAB_JSON, gson.toJson(chunk))
+                            },
+                        )
+                    }
                 }
             }
             lastSyncedProviderVersion = remoteVersion

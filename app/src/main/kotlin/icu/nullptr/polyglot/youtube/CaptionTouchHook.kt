@@ -1,6 +1,7 @@
 package icu.nullptr.polyglot.youtube
 
 import android.app.Activity
+import android.graphics.PixelFormat
 import android.os.SystemClock
 import android.text.Editable
 import android.text.Spanned
@@ -8,6 +9,10 @@ import android.text.StaticLayout
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.ListView
+import android.widget.ScrollView
 import icu.nullptr.polyglot.captions.MaskedTranslationSpan
 import icu.nullptr.polyglot.captions.OriginalSentenceSpan
 import icu.nullptr.polyglot.core.PolyglotRuntime
@@ -17,6 +22,8 @@ import icu.nullptr.polyglot.youtube.ui.WordCardDialog
 import org.luckypray.dexkit.DexKitBridge
 import java.lang.reflect.Field
 import java.lang.reflect.Modifier
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.hypot
 
@@ -68,7 +75,8 @@ object CaptionTouchHook : BaseHook {
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    val target = hitTestCaptions(event.rawX, event.rawY)
+                    val decorView = activity.window?.decorView
+                    val target = hitTestCaptions(decorView, event.rawX, event.rawY)
                     pendingTap = if (target != null) {
                         PendingTap(event.rawX, event.rawY, event.eventTime, target)
                     } else {
@@ -94,7 +102,6 @@ object CaptionTouchHook : BaseHook {
                         val dt = event.eventTime - pending.downTimeMs
                         val dist = hypot(event.rawX - pending.downX, event.rawY - pending.downY)
                         if (dt in 1..380L && dist <= slop * 1.5f) {
-                            // Cancel underlying player gesture so player controls don't toggle
                             val cancelEvent = MotionEvent.obtain(event).apply {
                                 action = MotionEvent.ACTION_CANCEL
                             }
@@ -145,16 +152,28 @@ object CaptionTouchHook : BaseHook {
         }
     }
 
-    private fun hitTestCaptions(rawX: Float, rawY: Float): TapTarget? {
+    private fun hitTestCaptions(decorView: View?, rawX: Float, rawY: Float): TapTarget? {
         val views = CaptionHook.activeRendererViews()
         if (views.isEmpty()) return null
 
+        val screenWidth = decorView?.width ?: 0
         val loc = IntArray(2)
         for (view in views) {
+            // Skip tiny miniplayer subtitles at bottom corner
+            val parentWidth = (view.parent as? View)?.width ?: view.width
+            if (screenWidth > 0 && parentWidth < screenWidth * 0.55f && view.width < screenWidth * 0.45f) {
+                continue
+            }
+
             view.getLocationOnScreen(loc)
             val vx = rawX - loc[0]
             val vy = rawY - loc[1]
-            if (vx < -6f || vy < -6f || vx > view.width + 6f || vy > view.height + 6f) {
+            if (vx < -4f || vy < -4f || vx > view.width + 4f || vy > view.height + 4f) {
+                continue
+            }
+
+            // Check if any overlay panel (comments, description, bottom sheet, floating LR bar) covers this point
+            if (decorView is ViewGroup && isOccludedByOverlay(decorView, view, rawX, rawY, loc)) {
                 continue
             }
 
@@ -169,21 +188,21 @@ object CaptionTouchHook : BaseHook {
             } ?: continue
             if (layout.lineCount <= 0) continue
 
-            // Compute coordinates inside StaticLayout (account for padding and centering)
+            // StaticLayout with ALIGN_CENTER already positions glyphs via getLineLeft..getLineRight within layout.width
             val contentWidth = (view.width - view.paddingLeft - view.paddingRight).coerceAtLeast(1)
             val contentHeight = (view.height - view.paddingTop - view.paddingBottom).coerceAtLeast(1)
-            val dxOffset = ((contentWidth - layout.width) / 2f).coerceAtLeast(0f)
-            val dyOffset = ((contentHeight - layout.height) / 2f).coerceAtLeast(0f)
+            val dxOffset = if (layout.width < contentWidth) (contentWidth - layout.width) / 2f else 0f
+            val dyOffset = if (layout.height < contentHeight) (contentHeight - layout.height) / 2f else 0f
             val lx = vx - view.paddingLeft - dxOffset
             val ly = (vy - view.paddingTop - dyOffset).toInt()
 
-            if (ly < layout.getLineTop(0) - 12 || ly > layout.getLineBottom(layout.lineCount - 1) + 12) {
+            if (ly < layout.getLineTop(0) - 10 || ly > layout.getLineBottom(layout.lineCount - 1) + 10) {
                 continue
             }
             val line = layout.getLineForVertical(ly.coerceIn(0, (layout.height - 1).coerceAtLeast(0)))
             val lineLeft = layout.getLineLeft(line)
             val lineRight = layout.getLineRight(line)
-            if (lx < lineLeft - 18f || lx > lineRight + 18f) {
+            if (lx < lineLeft - 14f || lx > lineRight + 14f) {
                 continue
             }
 
@@ -193,16 +212,122 @@ object CaptionTouchHook : BaseHook {
         return null
     }
 
+    /**
+     * Walks the ancestor chain from [decorRoot] to [captionView] and checks whether any sibling
+     * subtree drawn ABOVE [captionView]'s branch at ([rawX], [rawY]) is an active UI overlay
+     * (e.g. YouTube Comments/Description engagement sheet, BottomSheet menu, or our Floating LR bar).
+     */
+    private fun isOccludedByOverlay(
+        decorRoot: ViewGroup,
+        captionView: View,
+        rawX: Float,
+        rawY: Float,
+        tmpLoc: IntArray,
+    ): Boolean {
+        val ancestors = Collections.newSetFromMap(IdentityHashMap<View, Boolean>())
+        var cur: View? = captionView
+        while (cur != null) {
+            ancestors.add(cur)
+            if (cur === decorRoot) break
+            cur = cur.parent as? View
+        }
+        if (decorRoot !in ancestors) return false
+
+        var group: ViewGroup = decorRoot
+        while (true) {
+            val captionBranchIndex = (0 until group.childCount).firstOrNull { idx ->
+                group.getChildAt(idx) in ancestors
+            } ?: return false
+
+            val captionBranch = group.getChildAt(captionBranchIndex)
+            val captionZ = captionBranch.z
+
+            for (i in 0 until group.childCount) {
+                if (i == captionBranchIndex) continue
+                val sibling = group.getChildAt(i)
+                if (!sibling.isShown || sibling.alpha <= 0.05f || sibling.width <= 0 || sibling.height <= 0) {
+                    continue
+                }
+                val drawnAbove = sibling.z > captionZ || (sibling.z == captionZ && i > captionBranchIndex)
+                if (!drawnAbove) continue
+                if (!sibling.containsScreenPoint(rawX, rawY, tmpLoc)) continue
+
+                if (subtreeHasBlockingOverlayAt(sibling, rawX, rawY, tmpLoc, depth = 0)) {
+                    return true
+                }
+            }
+
+            if (captionBranch === captionView || captionBranch !is ViewGroup) break
+            group = captionBranch
+        }
+        return false
+    }
+
+    private fun subtreeHasBlockingOverlayAt(
+        view: View,
+        rawX: Float,
+        rawY: Float,
+        tmpLoc: IntArray,
+        depth: Int,
+    ): Boolean {
+        if (depth > 8 || !view.isShown || view.alpha <= 0.05f) return false
+        if (!view.containsScreenPoint(rawX, rawY, tmpLoc)) return false
+
+        val tagStr = view.tag as? String
+        if (tagStr != null && tagStr.startsWith("icu.nullptr.polyglot.")) {
+            return true
+        }
+
+        val clsName = view.javaClass.name
+        // Scrollable panels, engagement panels, bottom sheets, text inputs, or recycler lists covering the player
+        if (view is ScrollView || view is ListView || view is EditText ||
+            clsName.contains("RecyclerView") ||
+            clsName.contains("BottomSheet", ignoreCase = true) ||
+            clsName.contains("EngagementPanel", ignoreCase = true)
+        ) {
+            return true
+        }
+
+        // Opaque background sheet covering this screen point (e.g. comments header / modal card)
+        @Suppress("DEPRECATION")
+        val hasOpaqueBg = view.background != null &&
+            view.background.alpha >= 220 &&
+            runCatching { view.background.opacity == PixelFormat.OPAQUE }.getOrDefault(false)
+        if (hasOpaqueBg && (view.isClickable || view is ViewGroup)) {
+            return true
+        }
+
+        // Directly clickable small button/control (e.g. visible player pause/play/scrub button at exact tap point)
+        if (view.isClickable && view !is ViewGroup && view.width < dpApprox(view, 180) && view.height < dpApprox(view, 120)) {
+            return true
+        }
+
+        if (view is ViewGroup) {
+            for (i in view.childCount - 1 downTo 0) {
+                if (subtreeHasBlockingOverlayAt(view.getChildAt(i), rawX, rawY, tmpLoc, depth + 1)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun View.containsScreenPoint(rawX: Float, rawY: Float, loc: IntArray): Boolean {
+        getLocationOnScreen(loc)
+        return rawX >= loc[0] && rawX <= loc[0] + width && rawY >= loc[1] && rawY <= loc[1] + height
+    }
+
+    private fun dpApprox(view: View, dp: Int): Int =
+        (dp * view.resources.displayMetrics.density).toInt()
+
     private fun resolveTapTargetAtOffset(editable: Spanned, rawOffset: Int): TapTarget? {
         if (editable.isEmpty()) return null
         val offset = rawOffset.coerceIn(0, editable.length - 1)
 
-        // 1. Check if tapped on a masked translation placeholder line
         val maskSpans = editable.getSpans(offset, (offset + 1).coerceAtMost(editable.length), MaskedTranslationSpan::class.java)
         if (maskSpans.isNotEmpty()) {
             return TapTarget.MaskedLine(maskSpans[0].normalizedOriginal)
         }
-        // Also check entire line in case tap landed at boundary of mask span
         val allMasks = editable.getSpans(0, editable.length, MaskedTranslationSpan::class.java)
         for (mask in allMasks) {
             val s = editable.getSpanStart(mask)
@@ -214,7 +339,6 @@ object CaptionTouchHook : BaseHook {
 
         if (!PolyglotRuntime.config.tapLookupEnabled) return null
 
-        // 2. Ignore taps inside inline "[中文释义]" brackets; shift left to the English word if right next to '['
         val text = editable.toString()
         var probe = offset
         val openBracket = text.lastIndexOf('[', probe)
@@ -225,7 +349,6 @@ object CaptionTouchHook : BaseHook {
             probe = (openBracket - 1).coerceAtLeast(0)
         }
 
-        // Expand around probe to extract English word [A-Za-z'-]
         if (!text[probe].isEnglishWordChar()) {
             if (probe > 0 && text[probe - 1].isEnglishWordChar()) {
                 probe -= 1

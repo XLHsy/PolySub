@@ -4,9 +4,13 @@ import android.content.ContentProvider
 import android.content.ContentValues
 import android.database.Cursor
 import android.net.Uri
+import android.os.Binder
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.os.Process
 import icu.nullptr.polyglot.core.PolyglotBridge
 import icu.nullptr.polyglot.core.PolyglotRuntime
+import java.io.FileOutputStream
 
 class PolyglotProvider : ContentProvider() {
     override fun onCreate(): Boolean {
@@ -15,7 +19,23 @@ class PolyglotProvider : ContentProvider() {
         return true
     }
 
+    private fun enforceCallerAllowed() {
+        val callingUid = Binder.getCallingUid()
+        if (callingUid == Process.myUid() || callingUid == 0 || callingUid == Process.SHELL_UID) {
+            return
+        }
+        val ctx = context ?: throw SecurityException("Provider context unavailable")
+        val pkgs = ctx.packageManager.getPackagesForUid(callingUid).orEmpty()
+        val allowed = pkgs.any { pkg ->
+            pkg == PolyglotBridge.MODULE_PACKAGE || pkg == PolyglotBridge.YOUTUBE_PACKAGE
+        }
+        if (!allowed) {
+            throw SecurityException("Unauthorized caller UID $callingUid (${pkgs.joinToString()})")
+        }
+    }
+
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        enforceCallerAllowed()
         val ctx = context ?: return Bundle.EMPTY
         PolyglotRuntime.initForApp(ctx)
 
@@ -32,7 +52,13 @@ class PolyglotProvider : ContentProvider() {
                     putLong(PolyglotBridge.KEY_CONFIG_UPDATED_AT, PolyglotRuntime.config.configUpdatedAt)
                     putLong(PolyglotBridge.KEY_VOCAB_VERSION, currentVocabVersion)
                     if (clientVocabVersion != currentVocabVersion) {
-                        putString(PolyglotBridge.KEY_VOCAB_JSON, PolyglotRuntime.vocab.exportJson(includeDeleted = true))
+                        val vocabJson = PolyglotRuntime.vocab.exportJson(includeDeleted = true)
+                        // Use inline Bundle string when <= 256 KB; stream via openFile(VOCAB_URI) when larger!
+                        if (vocabJson.length <= MAX_INLINE_VOCAB_CHARS) {
+                            putString(PolyglotBridge.KEY_VOCAB_JSON, vocabJson)
+                        } else {
+                            putBoolean(PolyglotBridge.KEY_VOCAB_USE_STREAM, true)
+                        }
                     }
                 }
             }
@@ -78,6 +104,22 @@ class PolyglotProvider : ContentProvider() {
         }
     }
 
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        enforceCallerAllowed()
+        val ctx = context ?: throw IllegalStateException("Provider context unavailable")
+        PolyglotRuntime.initForApp(ctx)
+
+        if (uri.path == "/vocab") {
+            val payload = PolyglotRuntime.vocab.exportJson(includeDeleted = true)
+            return openPipeHelper(uri, "application/json", null, payload) { output, _, _, _, data ->
+                FileOutputStream(output.fileDescriptor).bufferedWriter(Charsets.UTF_8).use { writer ->
+                    writer.write(data.orEmpty())
+                }
+            }
+        }
+        throw java.io.FileNotFoundException("Unsupported URI: $uri")
+    }
+
     override fun query(
         uri: Uri,
         projection: Array<out String>?,
@@ -90,4 +132,8 @@ class PolyglotProvider : ContentProvider() {
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+
+    private companion object {
+        const val MAX_INLINE_VOCAB_CHARS = 256 * 1024
+    }
 }

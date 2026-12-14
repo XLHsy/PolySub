@@ -98,7 +98,7 @@ object EnglishLemmatizer {
         reg("withstand", "withstood")
         reg("arise", "arose", "arisen")
 
-        // Irregular noun plurals & comparatives
+        // Irregular noun plurals, -ie -> -ies exceptions & comparatives
         reg("child", "children")
         reg("person", "people")
         reg("man", "men")
@@ -114,7 +114,7 @@ object EnglishLemmatizer {
         reg("basis", "bases")
         reg("diagnosis", "diagnoses")
         reg("phenomenon", "phenomena")
-        reg("criterion", "criteria")
+        reg("criterion", "criterion", "criteria")
         reg("medium", "media")
         reg("datum", "data")
         reg("curriculum", "curricula")
@@ -132,128 +132,195 @@ object EnglishLemmatizer {
         reg("wolf", "wolves")
         reg("thief", "thieves")
         reg("shelf", "shelves")
+        reg("movie", "movies")
+        reg("cookie", "cookies")
+        reg("rookie", "rookies")
+        reg("calorie", "calories")
+        reg("zombie", "zombies")
+        reg("hoodie", "hoodies")
+        reg("selfie", "selfies")
         reg("good", "better", "best")
         reg("bad", "worse", "worst")
         reg("far", "farther", "further", "farthest", "furthest")
     }
 
-    fun primaryLemma(rawWord: String): String =
-        candidates(rawWord).firstOrNull() ?: VocabEntry.normalizeWord(rawWord)
+    // Words that naturally end in -s/-ed/-ing/-er and must NOT be stripped as inflections
+    private val invariantBaseWords: Set<String> = setOf(
+        "series", "species", "news", "always", "sometimes", "perhaps", "towards", "besides",
+        "lens", "chaos", "status", "focus", "campus", "virus", "bonus", "corpus", "consensus",
+        "bias", "atlas", "canvas", "gas", "bus", "plus", "thus", "ethics", "physics", "politics",
+        "economics", "mathematics", "statistics", "analytics", "logistics", "dynamics",
+        "morning", "evening", "ceiling", "nothing", "something", "anything", "everything",
+        "during", "thing", "ring", "king", "wing", "spring", "string", "swing", "sibling",
+        "offspring", "underdog", "water", "matter", "letter", "center", "member", "number",
+        "order", "power", "paper", "server", "layer", "chapter", "character", "career", "corner",
+        "danger", "dinner", "error", "factor", "father", "mother", "brother", "sister", "finger",
+        "flower", "folder", "manner", "master", "meter", "mirror", "monster", "nature", "offer",
+        "owner", "partner", "pattern", "quarter", "river", "shoulder", "silver", "summer",
+        "winter", "theater", "thunder", "timber", "tower", "trigger", "weather", "wonder",
+        "never", "ever", "over", "under", "after", "other", "another", "either", "neither",
+        "rather", "together", "whether", "however", "whatever", "whenever", "wherever", "super",
+        "proper", "clever", "eager", "sober", "tender", "bitter", "elder", "inner", "outer",
+        "upper", "lower", "former", "latter", "major", "minor", "prior", "senior", "junior",
+        "need", "seed", "weed", "speed", "bleed", "breed", "greed", "creed", "deed", "reed",
+        "exceed", "proceed", "succeed", "indeed", "hundred", "sacred", "wicked", "naked",
+        "beloved", "hatred", "kindred", "unprecedented",
+    )
 
+    /**
+     * Returns the best reduced base headword (lemma) for saving/looking up a tapped word
+     * (e.g. "took" -> "take", "movies" -> "movie", "studied" -> "study", "stopped" -> "stop").
+     */
+    fun primaryLemma(rawWord: String): String {
+        val word = stripContraction(VocabEntry.normalizeWord(rawWord))
+        if (word.isEmpty()) return ""
+        if (' ' in word) return word
+
+        irregulars[word]?.let { return it }
+        if (word in invariantBaseWords || word.length <= 3) return word
+
+        // Prefer reduced morphological candidates first!
+        val reduced = morphologicalReductions(word)
+        return reduced.firstOrNull() ?: word
+    }
+
+    /**
+     * Returns all plausible candidate forms (including both reduced lemmas AND raw word)
+     * for matching subtitle surface tokens against saved vocabulary entries.
+     */
     fun candidates(rawWord: String): List<String> {
-        var word = VocabEntry.normalizeWord(rawWord)
-        if (word.isEmpty()) return emptyList()
+        val normalized = VocabEntry.normalizeWord(rawWord)
+        if (normalized.isEmpty()) return emptyList()
+        val stripped = stripContraction(normalized)
 
         val result = LinkedHashSet<String>()
-        result += word
+        irregulars[stripped]?.let { result += it }
+        irregulars[normalized]?.let { result += it }
+        if (stripped !in invariantBaseWords && stripped.length > 3) {
+            result.addAll(morphologicalReductions(stripped))
+        }
+        result += stripped
+        result += normalized
+        return result.filter { it.length >= 2 }.toList()
+    }
 
-        // Strip trailing possessive or contractions
+    private fun stripContraction(word: String): String =
         when {
-            word.endsWith("'s") -> word = word.removeSuffix("'s")
-            word.endsWith("n't") -> {
-                when (word) {
-                    "won't" -> word = "will"
-                    "can't" -> word = "can"
-                    else -> word = word.removeSuffix("n't")
-                }
-            }
-            word.endsWith("'re") -> word = word.removeSuffix("'re")
-            word.endsWith("'ve") -> word = word.removeSuffix("'ve")
-            word.endsWith("'ll") -> word = word.removeSuffix("'ll")
-            word.endsWith("'d") -> word = word.removeSuffix("'d")
+            word == "won't" -> "will"
+            word == "can't" -> "can"
+            word.endsWith("'s") -> word.removeSuffix("'s")
+            word.endsWith("s'") -> word.removeSuffix("'")
+            word.endsWith("n't") -> word.removeSuffix("n't")
+            word.endsWith("'re") -> word.removeSuffix("'re")
+            word.endsWith("'ve") -> word.removeSuffix("'ve")
+            word.endsWith("'ll") -> word.removeSuffix("'ll")
+            word.endsWith("'d") -> word.removeSuffix("'d")
+            else -> word
         }
-        if (word.isNotEmpty()) result += word
 
-        irregulars[word]?.let { result += it }
+    private fun morphologicalReductions(word: String): List<String> {
+        val out = LinkedHashSet<String>()
 
-        if (word.length <= 3) return result.toList()
-
-        // -ies -> -y
+        // 1. Plurals / 3rd-person singular (-ies, -ves, -es, -s)
         if (word.endsWith("ies") && word.length > 4) {
-            result += word.dropLast(3) + "y"
-        }
-        // -ves -> -f / -fe
-        if (word.endsWith("ves") && word.length > 4) {
-            result += word.dropLast(3) + "f"
-            result += word.dropLast(3) + "fe"
-        }
-        // -es / -s
-        if (word.endsWith("es") && word.length > 4) {
+            out += word.dropLast(3) + "y"
+        } else if (word.endsWith("ves") && word.length > 4) {
+            out += word.dropLast(3) + "f"
+            out += word.dropLast(3) + "fe"
+        } else if (word.endsWith("es") && word.length > 4) {
             val stem2 = word.dropLast(2)
             if (stem2.endsWith("s") || stem2.endsWith("x") || stem2.endsWith("z") ||
                 stem2.endsWith("ch") || stem2.endsWith("sh") || stem2.endsWith("o")
             ) {
-                result += stem2
+                out += stem2
+                out += word.dropLast(1)
+            } else {
+                // Silent-e noun/verb + s (e.g. "changes" -> "change", "rates" -> "rate", "paradigms" doesn't end with es)
+                out += word.dropLast(1)
+                out += stem2
             }
-            result += word.dropLast(1)
-            result += stem2
         } else if (word.endsWith("s") && !word.endsWith("ss") && !word.endsWith("us") && !word.endsWith("is")) {
             val stem1 = word.dropLast(1)
-            result += stem1
-            irregulars[stem1]?.let { result += it }
+            irregulars[stem1]?.let { out += it }
+            out += stem1
         }
 
-        // -ied -> -y
+        // 2. Past / participle (-ied, -ed)
         if (word.endsWith("ied") && word.length > 4) {
-            result += word.dropLast(3) + "y"
-        }
-        // -ed
-        if (word.endsWith("ed") && word.length > 4) {
+            out += word.dropLast(3) + "y"
+        } else if (word.endsWith("ed") && !word.endsWith("eed") && word.length > 4) {
             val stem = word.dropLast(2)
-            result += stem
-            result += stem + "e"
-            if (hasDoubledConsonant(stem)) {
-                result += stem.dropLast(1)
+            when {
+                hasDoubledConsonant(stem) -> {
+                    out += stem.dropLast(1)
+                    out += stem
+                }
+                prefersSilentE(stem) -> {
+                    out += stem + "e"
+                    out += stem
+                }
+                else -> {
+                    out += stem
+                    out += stem + "e"
+                }
             }
         }
 
-        // -ying -> -ie
+        // 3. Gerund / participle (-ying, -ing)
         if (word.endsWith("ying") && word.length > 5) {
-            result += word.dropLast(4) + "ie"
-        }
-        // -ing
-        if (word.endsWith("ing") && word.length > 5) {
+            out += word.dropLast(4) + "ie"
+        } else if (word.endsWith("ing") && word.length > 5) {
             val stem = word.dropLast(3)
-            result += stem
-            result += stem + "e"
-            if (hasDoubledConsonant(stem)) {
-                result += stem.dropLast(1)
+            when {
+                hasDoubledConsonant(stem) && stem.last() !in "lsz" -> {
+                    out += stem.dropLast(1)
+                    out += stem
+                }
+                prefersSilentE(stem) -> {
+                    out += stem + "e"
+                    out += stem
+                }
+                else -> {
+                    out += stem
+                    out += stem + "e"
+                    if (hasDoubledConsonant(stem)) out += stem.dropLast(1)
+                }
             }
         }
 
-        // -ier / -iest -> -y
+        // 4. Comparatives / superlatives (-ier, -iest)
         if (word.endsWith("ier") && word.length > 4) {
-            result += word.dropLast(3) + "y"
-        }
-        if (word.endsWith("iest") && word.length > 5) {
-            result += word.dropLast(4) + "y"
-        }
-        // -er / -est
-        if (word.endsWith("er") && word.length > 4) {
-            val stem = word.dropLast(2)
-            result += stem
-            result += stem + "e"
-            if (hasDoubledConsonant(stem)) result += stem.dropLast(1)
-        }
-        if (word.endsWith("est") && word.length > 5) {
-            val stem = word.dropLast(3)
-            result += stem
-            result += stem + "e"
-            if (hasDoubledConsonant(stem)) result += stem.dropLast(1)
+            out += word.dropLast(3) + "y"
+        } else if (word.endsWith("iest") && word.length > 5) {
+            out += word.dropLast(4) + "y"
         }
 
-        // -ily -> -y, -ally -> -ic, -ly
-        if (word.endsWith("ily") && word.length > 5) {
-            result += word.dropLast(3) + "y"
-        } else if (word.endsWith("ally") && word.length > 6) {
-            result += word.dropLast(4)
-            result += word.dropLast(2)
-        } else if (word.endsWith("ly") && word.length > 4) {
-            result += word.dropLast(2)
-            if (word.endsWith("lely")) result += word.dropLast(2)
-        }
+        return out.filter { it.length >= 2 }
+    }
 
-        return result.filter { it.length >= 2 }.toList()
+    private fun prefersSilentE(stem: String): Boolean {
+        if (stem.length < 2) return false
+        // Common suffixes whose base ends in silent 'e': -at (mitigat->mitigate), -iz (optimiz->optimize),
+        // -is (compromis->compromise), -ut (contribut->contribute), -iv (achiev->achieve),
+        // -uc (produc->produce), -ud (includ->include), -ir (requir->require), -ur (configur->configure),
+        // -ag (manag->manage), -ng (chang->change), -rg (merg->merge), -lv (resolv->resolve), -rv (observ->observe)
+        if (stem.endsWith("at") || stem.endsWith("iz") || stem.endsWith("ut") ||
+            stem.endsWith("iv") || stem.endsWith("uc") || stem.endsWith("ud") ||
+            stem.endsWith("ir") || stem.endsWith("ur") || stem.endsWith("ag") ||
+            stem.endsWith("ng") || stem.endsWith("rg") || stem.endsWith("lv") ||
+            stem.endsWith("rv") || stem.endsWith("nc") || stem.endsWith("rc") ||
+            stem.endsWith("bl") || stem.endsWith("pl") || stem.endsWith("tl") ||
+            stem.endsWith("dl") || stem.endsWith("gl") || stem.endsWith("kl")
+        ) {
+            return true
+        }
+        // Single vowel + single consonant pattern (e.g. "mak" -> "make", "tak" -> "take", "us" -> "use")
+        val n = stem.length
+        if (n >= 3 && stem[n - 1] !in "aeiouwxy" && stem[n - 2] in "aeiou" && stem[n - 3] !in "aeiou") {
+            // Only for typical silent-e endings (c, g, k, m, p, s, t, v, z)
+            if (stem[n - 1] in "cgkvz") return true
+        }
+        return false
     }
 
     private fun hasDoubledConsonant(stem: String): Boolean {

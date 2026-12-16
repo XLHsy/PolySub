@@ -1,6 +1,7 @@
 package icu.nullptr.polyglot.captions
 
 import icu.nullptr.polyglot.util.logD
+import icu.nullptr.polyglot.util.logI
 import java.lang.reflect.Field
 import java.lang.reflect.Modifier
 import java.util.Locale
@@ -17,6 +18,11 @@ object CaptionLanguageState {
     private const val AUTO_TRANSLATE_CAPTIONS_OPTION = "AUTO_TRANSLATE_CAPTIONS_OPTION"
 
     private val languagePattern = Regex("^[A-Za-z]{2,3}([_-][A-Za-z0-9]{2,8}){0,3}$")
+    private val validIsoLanguages: Set<String> = Locale.getISOLanguages().toHashSet().apply {
+        add("fil")
+        add("yue")
+        add("cmn")
+    }
 
     @Volatile
     private var sourceLanguage = AUTO_LANGUAGE
@@ -42,7 +48,7 @@ object CaptionLanguageState {
         val langChanged = previousLang != language
         if (langChanged) {
             sourceLanguage = language
-            logD(TAG, "Detected YouTube caption language: $previousLang -> $language from $source")
+            logI(TAG, "Detected YouTube caption language: $previousLang -> $language from $source")
         } else if (trackChanged) {
             logD(TAG, "Detected YouTube caption track switch ($language) from $source")
         }
@@ -64,11 +70,13 @@ object CaptionLanguageState {
                 val isPseudoOption = strings.any {
                     it == DISABLE_CAPTIONS_OPTION || it == AUTO_TRANSLATE_CAPTIONS_OPTION
                 }
-                val directLanguage = strings.firstNotNullOfOrNull { normalizeLanguageCode(it) }
                 val vssLanguage = strings.firstNotNullOfOrNull { languageFromVssId(it) }
+                val directLanguage = strings.firstNotNullOfOrNull { normalizeLanguageCode(it) }
 
                 return CaptionTrackInfo(
-                    languageCode = directLanguage ?: vssLanguage,
+                    // Prefer vssId (".en", "a.en", "t.zh-Hans") because arbitrary 2-3 char metadata
+                    // strings inside YouTube's SubtitleTrack can otherwise shadow the real track language.
+                    languageCode = vssLanguage ?: directLanguage,
                     isPseudoOption = isPseudoOption,
                     signature = strings.joinToString("|"),
                 )
@@ -120,7 +128,7 @@ object CaptionLanguageState {
             "jw" -> "jv"
             else -> parts.first().lowercase(Locale.ROOT)
         }
-        if (primary == "und" || primary == "asr") return null
+        if (primary == "und" || primary == "asr" || primary !in validIsoLanguages) return null
 
         if (primary == "zh") {
             return normalizeChinese(parts)

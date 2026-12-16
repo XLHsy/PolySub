@@ -1,21 +1,32 @@
 package icu.nullptr.polyglot.youtube
 
+import android.graphics.Canvas
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.Editable
+import android.text.Spannable
 import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.util.SparseArray
 import android.view.View
+import android.view.ViewGroup
 import icu.nullptr.polyglot.captions.BilingualFormatter
 import icu.nullptr.polyglot.captions.CaptionCue
 import icu.nullptr.polyglot.captions.CaptionLanguageState
 import icu.nullptr.polyglot.captions.CaptionSession
+import icu.nullptr.polyglot.captions.MaskedTranslationSpan
+import icu.nullptr.polyglot.captions.OriginalSentenceSpan
+import icu.nullptr.polyglot.captions.SubtitleColorSpan
+import icu.nullptr.polyglot.captions.VocabMatchSpan
 import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.core.PolyglotRuntime
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.translate.TranslationManager
 import icu.nullptr.polyglot.util.deoptimizeCallers
 import icu.nullptr.polyglot.util.hook
+import icu.nullptr.polyglot.util.hookAfter
+import icu.nullptr.polyglot.util.hookBefore
 import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.util.logI
 import icu.nullptr.polyglot.util.logV
@@ -25,11 +36,13 @@ import io.github.libxposed.api.XposedInterface
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.result.ClassData
 import org.luckypray.dexkit.result.MethodData
+import java.lang.ref.WeakReference
 import java.lang.reflect.Executable
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 object CaptionHook : BaseHook {
@@ -39,11 +52,27 @@ object CaptionHook : BaseHook {
     private val session = CaptionSession()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val rendererStates = WeakHashMap<Any, RendererState>()
+    private val pendingAsrRunnables = WeakHashMap<Any, Runnable>()
+    private val lastAsrDispatchMs = WeakHashMap<Any, Long>()
+    private val editableFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
+    private val listFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
+    private val drawGuardedClasses = ConcurrentHashMap.newKeySet<Class<*>>()
     private val rendererSequence = AtomicLong(0L)
     private val applyingTranslatedText = ThreadLocal.withInitial { false }
+    private val renderDiagnosticCount = AtomicLong(0L)
+
+    @Volatile
+    private var lastObservedProvider = ""
+    @Volatile
+    private var lastObservedTargetLanguage = ""
+    @Volatile
+    private var lastLookaheadScheduleMs = 0L
 
     override fun install(dexkit: DexKitBridge): Int {
         var installed = 0
+
+        lastObservedProvider = PolyglotRuntime.config.provider
+        lastObservedTargetLanguage = PolyglotRuntime.config.targetLanguage
 
         if (installTimelineBuildHook(dexkit)) {
             installed++
@@ -62,6 +91,15 @@ object CaptionHook : BaseHook {
         }
 
         PolyglotRuntime.addStateChangeListener {
+            val cfg = PolyglotRuntime.config
+            val engineOrLangChanged = cfg.provider != lastObservedProvider ||
+                cfg.targetLanguage != lastObservedTargetLanguage
+            if (engineOrLangChanged) {
+                lastObservedProvider = cfg.provider
+                lastObservedTargetLanguage = cfg.targetLanguage
+                TranslationManager.cancelPendingAndBumpGeneration()
+                session.clear()
+            }
             backfillUntranslatedIfNeeded()
             refreshAllVisibleRenderers(source = "state_change")
         }
@@ -70,9 +108,9 @@ object CaptionHook : BaseHook {
         return installed
     }
 
-    fun formatCaption(original: CharSequence?): CharSequence {
+    fun formatCaption(original: CharSequence?, forYouTubeOverlay: Boolean = true): CharSequence {
         val translated = session.translationFor(original?.toString())
-        return BilingualFormatter.format(original, translated, session)
+        return BilingualFormatter.format(original, translated, session, forYouTubeOverlay = forYouTubeOverlay)
     }
 
     fun timelineCues(): List<CaptionCue> = session.timelineCuesSorted()
@@ -83,7 +121,8 @@ object CaptionHook : BaseHook {
     fun translationForCue(text: String): String? = session.translationFor(text)
 
     fun fullSentenceForFragment(fragment: String): String =
-        session.fullCueContaining(fragment) ?: CaptionCue.normalize(fragment)
+        session.fullCueContaining(fragment, MediaSessionHook.currentPositionMs())
+            ?: CaptionCue.normalize(fragment)
 
     fun ensureCueTranslated(text: String, onDone: (() -> Unit)? = null) {
         val normalized = CaptionCue.normalize(text)
@@ -97,6 +136,7 @@ object CaptionHook : BaseHook {
             text = normalized,
             context = "YouTube transcript",
             sourceLanguage = sourceLanguage,
+            priority = TranslationManager.Priority.IMMEDIATE,
         ) { original, translated ->
             session.putTranslation(original, translated)
             refreshVisibleRenderers(original, "transcript")
@@ -107,35 +147,31 @@ object CaptionHook : BaseHook {
     }
 
     fun onHostVideoChanged(source: String) {
-        logD(name, "Resetting video caption timeline due to $source")
+        logI(name, "Resetting video caption timeline due to $source")
+        TranslationManager.cancelPendingAndBumpGeneration()
         session.resetVideoTimeline()
         MediaSessionHook.setLoopCue(null)
         synchronized(rendererStates) {
             rendererStates.clear()
+            pendingAsrRunnables.values.forEach { mainHandler.removeCallbacks(it) }
+            pendingAsrRunnables.clear()
+            lastAsrDispatchMs.clear()
         }
         rendererSequence.set(0L)
+        renderDiagnosticCount.set(0L)
     }
 
     fun backfillUntranslatedIfNeeded() {
         val cfg = PolyglotRuntime.config
         if (!cfg.enabled || cfg.learningMode == ConfigManager.LEARNING_SEMI_IMMERSIVE) return
 
-        // Prioritize currently visible renderers first, then nearby timeline cues
         val visibleTexts = synchronized(rendererStates) {
             rendererStates.values.map { it.normalizedText }.filter { it.isNotEmpty() }
         }
         for (txt in visibleTexts) {
-            requestTranslation(session.fullCueContaining(txt) ?: txt, source = "mode_backfill")
+            requestTranslation(txt, source = "mode_backfill", priority = TranslationManager.Priority.IMMEDIATE)
         }
-
-        val allCues = session.timelineCuesSorted()
-        if (allCues.isEmpty()) return
-        val curIdx = currentCueIndex(allCues).coerceAtLeast(0)
-        val windowStart = (curIdx - 2).coerceAtLeast(0)
-        val windowEnd = (curIdx + 18).coerceAtMost(allCues.lastIndex)
-        for (i in windowStart..windowEnd) {
-            requestTranslation(allCues[i].normalizedText(), source = "mode_backfill")
-        }
+        scheduleLookaheadWindow(force = true, source = "mode_backfill")
     }
 
     fun revealMaskAndRefresh(normalizedOriginal: String) {
@@ -161,18 +197,11 @@ object CaptionHook : BaseHook {
                     }
                     .map { (renderer, state) -> renderer to state }
             }
+            if (snapshot.isEmpty()) return@post
+
             for ((renderer, state) in snapshot) {
                 if (state.normalizedText.isEmpty()) continue
-                val fullCue = session.translatedCueContaining(state.normalizedText)
-                val replacement = if (fullCue != null) {
-                    replacementForTranslatedCue(
-                        cueText = fullCue.original,
-                        renderedFragment = state.normalizedText,
-                        translated = fullCue.translated,
-                    )
-                } else {
-                    formatCaption(state.normalizedText)
-                }
+                val replacement = formatCaption(state.normalizedText)
                 invokeRenderer(renderer, state.method, replacement, source, state.normalizedText.length)
             }
         }
@@ -192,7 +221,8 @@ object CaptionHook : BaseHook {
             val result = chain.proceed()
             if (module.config.enabled) {
                 val newCues = observeTimeline(result)
-                requestTranslations(newCues, source = "timeline")
+                // Only pre-translate a small lookahead window around current playback position (never dump 500+ cues!)
+                scheduleLookaheadWindow(force = true, source = "timeline")
                 logObservedCueCount(newCues.size, source = "timeline")
             }
             result
@@ -204,18 +234,22 @@ object CaptionHook : BaseHook {
     }
 
     private fun installRenderTextHooks(dexkit: DexKitBridge): Boolean {
+        installSubtitleWindowHook(dexkit)
+
         val candidates = dexkit.findCaptionRenderTextMethods()
             .mapNotNull { methodData ->
                 runCatching { methodData to methodData.toMethod() }.getOrNull()
             }
             .filter { (_, method) ->
                 View::class.java.isAssignableFrom(method.declaringClass) &&
-                        method.declaringClass.hasInstanceFieldAssignableTo(Editable::class.java)
+                    method.declaringClass.hasInstanceFieldAssignableTo(Editable::class.java)
             }
             .distinctBy { (_, method) -> method.stableId() }
 
         var installed = 0
         for ((methodData, method) in candidates) {
+            installDrawSpanGuardianIfNeeded(method.declaringClass)
+
             tryHook(method, "caption renderer") { chain ->
                 if (applyingTranslatedText.get() == true) {
                     return@tryHook chain.proceed()
@@ -233,29 +267,58 @@ object CaptionHook : BaseHook {
                 val original = chain.getArg(0) as? CharSequence
                     ?: return@tryHook chain.proceed()
                 val normalizedOriginal = CaptionCue.normalize(original.toString())
-                rememberRendererState(thisObject, method, normalizedOriginal)
+
+                // SubtitleWindowView uses a detached scratch `aucd` (`parent == null`) inside onMeasure()
+                // to compute child widths/heights and window bounds. Format its text identically so the
+                // window measures exact bilingual height/width, without polluting rendererStates or stats!
+                val isDetachedScratch = (thisObject as? View)?.parent == null
+                if (isDetachedScratch) {
+                    if (normalizedOriginal.isEmpty()) {
+                        return@tryHook chain.proceed()
+                    }
+                    val formatted = formatCaption(normalizedOriginal, forYouTubeOverlay = false)
+                    val hasRichSpans = formatted is Spanned &&
+                        formatted.getSpans(0, formatted.length, Any::class.java).isNotEmpty()
+                    return@tryHook if (!hasRichSpans && formatted.toString() == original.toString()) {
+                        chain.proceed()
+                    } else {
+                        chain.proceed(arrayOf(formatted))
+                    }
+                }
+
+                if (normalizedOriginal.isEmpty()) {
+                    clearRendererState(thisObject)
+                    return@tryHook chain.proceed()
+                }
 
                 if (session.observeRenderedText(original)) {
-                    val length = normalizedOriginal.length
-                    logV(name, "Observed rendered caption text, length=$length")
+                    val count = renderDiagnosticCount.incrementAndGet()
+                    if (count <= 5L || count % 25L == 0L) {
+                        logI(
+                            name,
+                            "Render #$count len=${normalizedOriginal.length} known=${session.isKnownCueText(normalizedOriginal)} " +
+                                "hasTrans=${session.translationFor(normalizedOriginal) != null} " +
+                                "srcLang=${CaptionLanguageState.currentSourceLanguage()} " +
+                                "mode=${PolyglotRuntime.config.learningMode}",
+                        )
+                    }
                 }
 
-                session.translatedCueContaining(normalizedOriginal)?.let { translation ->
-                    val replacement = replacementForTranslatedCue(
-                        cueText = translation.original,
-                        renderedFragment = normalizedOriginal,
-                        translated = translation.translated,
-                    )
-                    return@tryHook chain.proceed(arrayOf(replacement))
-                }
+                // Trigger on-demand translation if missing + slide lookahead window forward
+                ensureRenderedLineTranslationRequested(thisObject, normalizedOriginal)
+                scheduleLookaheadWindow(force = false, source = "render_tick")
 
-                val formatted = formatCaption(original)
+                val formatted = formatCaption(normalizedOriginal, forYouTubeOverlay = true)
+                rememberRendererState(thisObject, method, normalizedOriginal, formatted)
+
                 val hasRichSpans = formatted is Spanned &&
                     formatted.getSpans(0, formatted.length, Any::class.java).isNotEmpty()
-                if (!hasRichSpans && (formatted === original || formatted.toString() == original.toString())) {
+                if (!hasRichSpans && formatted.toString() == original.toString()) {
                     chain.proceed()
                 } else {
-                    chain.proceed(arrayOf(formatted))
+                    val res = chain.proceed(arrayOf(formatted))
+                    enforceSpansOnRenderer(thisObject, formatted)
+                    res
                 }
             } ?: continue
 
@@ -268,6 +331,300 @@ object CaptionHook : BaseHook {
             logW(name, "Caption renderer not found")
         }
         return installed > 0
+    }
+
+    /**
+     * Hooks `SubtitleWindowView`'s snapshot update method (`j(SubtitleWindowSnapshot)`).
+     *
+     * YouTube splits multi-line cues into `visibleLines` (`e`) and `fullLayoutLines` (`d`), renders
+     * each visible line in a separate `aucd`, and computes total window height strictly from its
+     * detached scratch `aucd` measuring `fullLayoutLines`. By merging `visibleLines` into one unified
+     * sentence and syncing `fullLayoutLines` to match:
+     * 1. Multi-line English cues translate as ONE complete grammatical sentence (matching lookahead cache!).
+     * 2. Only `f[0]` renders (zero duplicate lines or overlap between child[0] and child[1]).
+     * 3. The scratch `aucd` measures the exact same bilingual string, eliminating bottom-line clipping
+     *    on rolling/ASR/60-Minutes captions.
+     */
+    private fun installSubtitleWindowHook(dexkit: DexKitBridge) {
+        val methodData = runCatching {
+            dexkit.findMethod {
+                searchPackages("com.google.android.libraries.youtube.player.subtitles.ui")
+                matcher {
+                    declaredClass(SUBTITLE_WINDOW_VIEW_CLASS)
+                    returnType("void")
+                    paramCount(1)
+                }
+            }.firstOrNull { md ->
+                val pt = md.paramTypeNames.firstOrNull().orEmpty()
+                md.isMethod &&
+                    !Modifier.isStatic(md.modifiers) &&
+                    !Modifier.isAbstract(md.modifiers) &&
+                    pt.isNotEmpty() &&
+                    pt !in PRIMITIVE_TYPES &&
+                    !pt.startsWith("android.") &&
+                    !pt.startsWith("java.")
+            }
+        }.getOrNull() ?: run {
+            logW(name, "SubtitleWindowView snapshot update method not found")
+            return
+        }
+
+        val method = runCatching { methodData.toMethod() }.getOrNull() ?: return
+        runCatching {
+            hookAfter(method) { chain, _ ->
+                if (!module.config.enabled) return@hookAfter
+                val windowView = chain.thisObject ?: return@hookAfter
+                unifySubtitleWindowLines(windowView)
+            }
+            val deopt = methodData.deoptimizeCallers(name)
+            logI(name, "Hooked SubtitleWindowView snapshot updater: ${method.shortName()} (deoptimized $deopt caller(s))")
+        }.onFailure { e ->
+            logW(name, "Unable to hook SubtitleWindowView snapshot updater", e)
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun unifySubtitleWindowLines(windowView: Any) {
+        val listFields = listFieldsFor(windowView.javaClass)
+        val charSeqLists = ArrayList<Pair<MutableList<Any?>, String>>(2)
+        for (field in listFields) {
+            val list = runCatching { field.get(windowView) as? MutableList<Any?> }.getOrNull() ?: continue
+            if (list.isEmpty()) continue
+            if (list.first() !is CharSequence) continue
+            val joined = CaptionCue.normalize(
+                list.mapNotNull { (it as? CharSequence)?.toString() }
+                    .map { CaptionCue.normalize(it) }
+                    .filter { it.isNotEmpty() }
+                    .joinToString(" "),
+            )
+            if (joined.isNotEmpty()) {
+                charSeqLists += list to joined
+            }
+        }
+
+        // Only unify when BOTH visibleLines (e) and fullLayoutLines (d) are non-empty so we never
+        // prematurely reveal hidden text when visibleLines is intentionally empty.
+        if (charSeqLists.size < 2) return
+
+        // On rolling/karaoke captions, visibleLines (e) is a prefix (shorter or equal) of fullLayoutLines (d).
+        val sortedByLen = charSeqLists.sortedBy { it.second.length }
+        val mergedVisible = sortedByLen.first().second
+        val mergedFull = sortedByLen.last().second
+
+        if (mergedFull.length > mergedVisible.length) {
+            // Pre-translate the full upcoming rolling line so it's ready as soon as words finish appearing
+            requestTranslation(mergedFull, source = "window_full", priority = TranslationManager.Priority.IMMEDIATE)
+        }
+
+        for ((list, _) in charSeqLists) {
+            runCatching {
+                list.clear()
+                list.add(mergedVisible)
+            }
+        }
+    }
+
+    private fun listFieldsFor(clazz: Class<*>): List<Field> =
+        listFieldsCache.getOrPut(clazz) {
+            val out = ArrayList<Field>()
+            var cur: Class<*>? = clazz
+            while (cur != null && cur != ViewGroup::class.java && cur != View::class.java) {
+                for (f in cur.declaredFields) {
+                    if (!Modifier.isStatic(f.modifiers) && List::class.java.isAssignableFrom(f.type)) {
+                        f.isAccessible = true
+                        out += f
+                    }
+                }
+                cur = cur.superclass
+            }
+            out
+        }
+
+    /**
+     * Hooks `onDraw(Canvas)` on YouTube's custom `SubtitleLineView` (`aucd`) so that if any
+     * host caption-style method (`setTextColor`, etc.) strips spans or attaches an overriding
+     * full-line `ForegroundColorSpan` after `aucd.g(CharSequence)`, our `SubtitleColorSpan`s
+     * are restored right before `StaticLayout.draw(canvas)` paints the text.
+     */
+    private fun installDrawSpanGuardianIfNeeded(rendererClass: Class<*>) {
+        if (!drawGuardedClasses.add(rendererClass)) return
+        var cur: Class<*>? = rendererClass
+        var onDrawMethod: Method? = null
+        while (cur != null && cur != View::class.java) {
+            onDrawMethod = runCatching {
+                cur.getDeclaredMethod("onDraw", Canvas::class.java).apply { isAccessible = true }
+            }.getOrNull()
+            if (onDrawMethod != null) break
+            cur = cur.superclass
+        }
+        if (onDrawMethod == null) return
+
+        runCatching {
+            hookBefore(onDrawMethod) { chain ->
+                if (!PolyglotRuntime.config.enabled) return@hookBefore
+                val view = chain.thisObject ?: return@hookBefore
+                val formatted = synchronized(rendererStates) {
+                    rendererStates[view]?.lastFormatted
+                } ?: return@hookBefore
+                enforceSpansOnRenderer(view, formatted)
+            }
+            logD(name, "Installed draw-time span guardian on ${onDrawMethod.shortName()}")
+        }.onFailure { e ->
+            logW(name, "Unable to install draw-time span guardian on ${rendererClass.name}", e)
+        }
+    }
+
+    private fun enforceSpansOnRenderer(renderer: Any, formatted: CharSequence) {
+        val spanned = formatted as? Spanned ?: return
+        if (spanned.isEmpty()) return
+        val colorSpans = spanned.getSpans(0, spanned.length, SubtitleColorSpan::class.java)
+        val origSpans = spanned.getSpans(0, spanned.length, OriginalSentenceSpan::class.java)
+        val vocabSpans = spanned.getSpans(0, spanned.length, VocabMatchSpan::class.java)
+        val maskSpans = spanned.getSpans(0, spanned.length, MaskedTranslationSpan::class.java)
+        if (colorSpans.isEmpty() && origSpans.isEmpty() && vocabSpans.isEmpty() && maskSpans.isEmpty()) {
+            return
+        }
+
+        val targetStr = spanned.toString()
+        val fields = editableFieldsFor(renderer.javaClass)
+        for (field in fields) {
+            val editable = runCatching { field.get(renderer) as? Spannable }.getOrNull() ?: continue
+            if (editable.length != spanned.length || editable.toString() != targetStr) continue
+
+            // Remove any host-applied ForegroundColorSpan that would override our SubtitleColorSpans
+            val hostFgSpans = editable.getSpans(0, editable.length, ForegroundColorSpan::class.java)
+            if (hostFgSpans.isNotEmpty()) {
+                for (fg in hostFgSpans) {
+                    runCatching { editable.removeSpan(fg) }
+                }
+            }
+
+            val existingColors = editable.getSpans(0, editable.length, SubtitleColorSpan::class.java)
+            if (existingColors.size != colorSpans.size) {
+                for (old in existingColors) {
+                    runCatching { editable.removeSpan(old) }
+                }
+                for (cs in colorSpans) {
+                    val s = spanned.getSpanStart(cs)
+                    val e = spanned.getSpanEnd(cs)
+                    if (s >= 0 && e > s && e <= editable.length) {
+                        runCatching {
+                            editable.setSpan(SubtitleColorSpan(cs.color), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        }
+                    }
+                }
+            }
+
+            if (origSpans.isNotEmpty() && editable.getSpans(0, editable.length, OriginalSentenceSpan::class.java).isEmpty()) {
+                for (os in origSpans) {
+                    val s = spanned.getSpanStart(os)
+                    val e = spanned.getSpanEnd(os)
+                    if (s >= 0 && e > s && e <= editable.length) {
+                        runCatching { editable.setSpan(os, s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+                    }
+                }
+            }
+
+            if (vocabSpans.isNotEmpty() && editable.getSpans(0, editable.length, VocabMatchSpan::class.java).isEmpty()) {
+                for (vs in vocabSpans) {
+                    val s = spanned.getSpanStart(vs)
+                    val e = spanned.getSpanEnd(vs)
+                    if (s >= 0 && e > s && e <= editable.length) {
+                        runCatching { editable.setSpan(vs, s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+                    }
+                }
+            }
+
+            if (maskSpans.isNotEmpty() && editable.getSpans(0, editable.length, MaskedTranslationSpan::class.java).isEmpty()) {
+                for (ms in maskSpans) {
+                    val s = spanned.getSpanStart(ms)
+                    val e = spanned.getSpanEnd(ms)
+                    if (s >= 0 && e > s && e <= editable.length) {
+                        runCatching { editable.setSpan(ms, s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun editableFieldsFor(clazz: Class<*>): List<Field> =
+        editableFieldsCache.getOrPut(clazz) {
+            val list = ArrayList<Field>()
+            var cur: Class<*>? = clazz
+            while (cur != null && cur != View::class.java) {
+                for (f in cur.declaredFields) {
+                    if (!Modifier.isStatic(f.modifiers) && Spannable::class.java.isAssignableFrom(f.type)) {
+                        f.isAccessible = true
+                        list += f
+                    }
+                }
+                cur = cur.superclass
+            }
+            list
+        }
+
+    private fun ensureRenderedLineTranslationRequested(renderer: Any, normalizedText: String) {
+        if (PolyglotRuntime.config.learningMode == ConfigManager.LEARNING_SEMI_IMMERSIVE) return
+        if (BilingualFormatter.isNonSpeechCue(normalizedText)) return
+        if (session.hasExactTranslation(normalizedText)) return
+
+        // Known full cue from timeline or overlay: request immediately at highest priority!
+        if (session.isKnownCueText(normalizedText)) {
+            cancelPendingAsrDebounce(renderer)
+            requestTranslation(
+                text = normalizedText,
+                source = "render_exact",
+                priority = TranslationManager.Priority.IMMEDIATE,
+            )
+            return
+        }
+
+        // Rolling ASR / live streaming line:
+        // Never starve rapid word-by-word updates! Fire immediately on leading edge when the
+        // renderer has waited >= ASR_THROTTLE_MS (and has meaningful text), AND keep a short
+        // trailing debounce so the completed final line is always translated cleanly.
+        val now = SystemClock.uptimeMillis()
+        val lastFired = synchronized(rendererStates) { lastAsrDispatchMs[renderer] ?: 0L }
+        val wordCount = normalizedText.count { it == ' ' } + 1
+        if (normalizedText.length >= 8 && wordCount >= 2 && now - lastFired >= ASR_THROTTLE_MS) {
+            synchronized(rendererStates) { lastAsrDispatchMs[renderer] = now }
+            requestTranslation(
+                text = normalizedText,
+                source = "render_asr_live",
+                priority = TranslationManager.Priority.IMMEDIATE,
+            )
+        }
+
+        cancelPendingAsrDebounce(renderer)
+        val weakRenderer = WeakReference(renderer)
+        val task = Runnable {
+            val target = weakRenderer.get() ?: return@Runnable
+            val stillCurrent = synchronized(rendererStates) {
+                pendingAsrRunnables.remove(target)
+                rendererStates[target]?.normalizedText == normalizedText
+            }
+            if (stillCurrent && !session.hasExactTranslation(normalizedText)) {
+                synchronized(rendererStates) { lastAsrDispatchMs[target] = SystemClock.uptimeMillis() }
+                requestTranslation(
+                    text = normalizedText,
+                    source = "render_asr",
+                    priority = TranslationManager.Priority.IMMEDIATE,
+                )
+            }
+        }
+        synchronized(rendererStates) {
+            pendingAsrRunnables[renderer] = task
+        }
+        mainHandler.postDelayed(task, ASR_DEBOUNCE_MS)
+    }
+
+    private fun cancelPendingAsrDebounce(renderer: Any) {
+        val prev = synchronized(rendererStates) {
+            pendingAsrRunnables.remove(renderer)
+        }
+        if (prev != null) {
+            mainHandler.removeCallbacks(prev)
+        }
     }
 
     private fun installCaptionLanguageHooks(dexkit: DexKitBridge): Boolean {
@@ -291,8 +648,7 @@ object CaptionHook : BaseHook {
         for ((methodData, method) in candidates) {
             tryHook(method, "caption language tracker") { chain ->
                 observeCaptionTrack(chain.getArg(0), "${method.shortName()} arg0")
-                val result = chain.proceed()
-                result
+                chain.proceed()
             } ?: continue
 
             methodData.deoptimizeCallers(name)
@@ -310,7 +666,7 @@ object CaptionHook : BaseHook {
             }
             .filter { (_, method) ->
                 View::class.java.isAssignableFrom(method.declaringClass) &&
-                        method.declaringClass.hasInstanceFieldAssignableTo(SparseArray::class.java)
+                    method.declaringClass.hasInstanceFieldAssignableTo(SparseArray::class.java)
             }
             .distinctBy { (_, method) -> method.stableId() }
 
@@ -318,9 +674,18 @@ object CaptionHook : BaseHook {
         for ((methodData, method) in candidates) {
             tryHook(method, "caption overlay update") { chain ->
                 if (module.config.enabled) {
-                    val newCues = observeCueList(chain.getArg(0))
-                    requestTranslations(newCues, source = "overlay")
-                    logObservedCueCount(newCues.size, source = "overlay")
+                    val activeCues = extractOverlayCueList(chain.getArg(0))
+                    val newlyAdded = session.observeActiveOverlayCues(activeCues)
+                    // Translate all currently active overlay cues at IMMEDIATE priority!
+                    for (cue in activeCues) {
+                        requestTranslation(
+                            text = cue.text,
+                            source = "overlay",
+                            priority = TranslationManager.Priority.IMMEDIATE,
+                        )
+                    }
+                    scheduleLookaheadWindow(force = false, source = "overlay")
+                    logObservedCueCount(newlyAdded.size, source = "overlay")
                 }
                 chain.proceed()
             } ?: continue
@@ -369,29 +734,56 @@ object CaptionHook : BaseHook {
         return session.replaceOrObserveTimeline(cues)
     }
 
-    private fun observeCueList(arg: Any?): List<CaptionCue> {
+    private fun extractOverlayCueList(arg: Any?): List<CaptionCue> {
         val list = arg as? List<*> ?: return emptyList()
-        val cues = list.mapNotNull { item ->
-            item?.toCaptionCue()
+        val out = ArrayList<CaptionCue>(list.size * 2)
+        for (item in list) {
+            if (item == null) continue
+            item.appendOverlayCues(out)
         }
-        return session.observeNewCues(cues)
+        return out
     }
 
-    private fun Any.toCaptionCue(): CaptionCue? {
-        val text = instanceFieldValues()
+    private fun Any.appendOverlayCues(out: MutableList<CaptionCue>) {
+        val rawText = instanceFieldValues()
             .filterIsInstance<CharSequence>()
-            .map { CaptionCue.normalize(it.toString()) }
-            .filter { it.isNotEmpty() }
+            .map { it.toString() }
+            .filter { CaptionCue.normalize(it).isNotEmpty() }
             .maxByOrNull { it.length }
-            ?: return null
+            ?: return
 
-        return CaptionCue(
-            videoId = "",
-            startMs = firstInstanceFieldValue<Long>() ?: CaptionCue.UNKNOWN_TIME_MS,
-            endMs = CaptionCue.UNKNOWN_TIME_MS,
-            text = text,
-            windowId = firstInstanceFieldValue<Int>() ?: CaptionCue.UNKNOWN_WINDOW_ID,
-        )
+        val startMs = firstInstanceFieldValue<Long>() ?: CaptionCue.UNKNOWN_TIME_MS
+        val windowId = firstInstanceFieldValue<Int>() ?: CaptionCue.UNKNOWN_WINDOW_ID
+        val fullNorm = CaptionCue.normalize(rawText)
+        if (fullNorm.isNotEmpty()) {
+            out += CaptionCue(
+                videoId = "",
+                startMs = startMs,
+                endMs = CaptionCue.UNKNOWN_TIME_MS,
+                text = fullNorm,
+                windowId = windowId,
+            )
+        }
+
+        // For multi-line rolling/CEA-608 snapshots ("line1\nline2"), also observe each individual
+        // line so single-line `aucd.g(line)` hits an immediate cached translation without waiting.
+        if ('\n' in rawText) {
+            val lines = rawText.split('\n')
+                .map { CaptionCue.normalize(it) }
+                .filter { it.length >= 4 && it != fullNorm }
+                .distinct()
+            if (lines.size in 1..3) {
+                for (line in lines) {
+                    out += CaptionCue(
+                        videoId = "",
+                        startMs = startMs,
+                        endMs = CaptionCue.UNKNOWN_TIME_MS,
+                        text = line,
+                        windowId = windowId,
+                    )
+                }
+            }
+        }
     }
 
     private fun orderedTimelineTimeLists(first: List<*>, second: List<*>): Pair<List<*>, List<*>> {
@@ -449,26 +841,45 @@ object CaptionHook : BaseHook {
         if (newCueCount <= 0) return
 
         val total = session.observedCueCount()
-        if (total <= 5 || total % 25 == 0) {
-            logV(name, "Observed $newCueCount new caption cue(s) from $source, total=$total")
+        if (total <= 3 || (source == "timeline" && newCueCount >= 5)) {
+            logI(name, "Observed $newCueCount new caption cue(s) from $source, total=$total")
         }
     }
 
-    private fun requestTranslations(cues: List<CaptionCue>, source: String) {
-        for (cue in cues) {
-            requestTranslation(cue.text, source)
+    private fun scheduleLookaheadWindow(force: Boolean, source: String) {
+        val cfg = PolyglotRuntime.config
+        if (!cfg.enabled || cfg.learningMode == ConfigManager.LEARNING_SEMI_IMMERSIVE) return
+        val now = SystemClock.uptimeMillis()
+        if (!force && now - lastLookaheadScheduleMs < 1_500L) return
+        lastLookaheadScheduleMs = now
+
+        val posMs = MediaSessionHook.currentPositionMs()
+        val windowTexts = session.lookaheadUntranslatedCues(posMs, windowAhead = 12)
+        for (txt in windowTexts) {
+            requestTranslation(
+                text = txt,
+                source = source,
+                priority = TranslationManager.Priority.LOOKAHEAD,
+            )
         }
     }
 
-    private fun requestTranslation(text: String, source: String) {
+    private fun requestTranslation(
+        text: String,
+        source: String,
+        priority: TranslationManager.Priority,
+    ) {
         if (PolyglotRuntime.config.learningMode == ConfigManager.LEARNING_SEMI_IMMERSIVE) return
-        if (session.translationFor(text) != null) return
+        val normalized = CaptionCue.normalize(text)
+        if (normalized.isEmpty() || BilingualFormatter.isNonSpeechCue(normalized)) return
+        if (session.hasExactTranslation(normalized)) return
 
         val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
         TranslationManager.translateAsync(
-            text = text,
+            text = normalized,
             context = "YouTube subtitle $source",
             sourceLanguage = sourceLanguage,
+            priority = priority,
         ) { original, translated ->
             session.putTranslation(original, translated)
             logV(name, "Translated caption from $source, sourceLanguage=$sourceLanguage, length=${original.length}")
@@ -480,6 +891,7 @@ object CaptionHook : BaseHook {
         val update = CaptionLanguageState.observeCaptionTrack(track, source)
         if (!update.languageChanged && !update.trackChanged) return
 
+        TranslationManager.cancelPendingAndBumpGeneration()
         if (update.languageChanged) {
             session.clear()
         } else {
@@ -488,38 +900,37 @@ object CaptionHook : BaseHook {
         MediaSessionHook.setLoopCue(null)
         synchronized(rendererStates) {
             rendererStates.clear()
+            pendingAsrRunnables.values.forEach { mainHandler.removeCallbacks(it) }
+            pendingAsrRunnables.clear()
+            lastAsrDispatchMs.clear()
         }
         rendererSequence.set(0L)
+        renderDiagnosticCount.set(0L)
     }
 
-    private fun rememberRendererState(renderer: Any, method: Method, normalizedText: String) {
+    private fun clearRendererState(renderer: Any) {
+        cancelPendingAsrDebounce(renderer)
+        synchronized(rendererStates) {
+            rendererStates.remove(renderer)
+        }
+    }
+
+    private fun rememberRendererState(
+        renderer: Any,
+        method: Method,
+        normalizedText: String,
+        lastFormatted: CharSequence?,
+    ) {
         if (normalizedText.isEmpty()) return
 
         synchronized(rendererStates) {
             rendererStates[renderer] = RendererState(
                 method = method,
                 normalizedText = normalizedText,
+                lastFormatted = lastFormatted,
                 sequence = rendererSequence.incrementAndGet(),
                 updatedAtMs = System.currentTimeMillis(),
             )
-        }
-    }
-
-    private fun replacementForTranslatedCue(
-        cueText: String,
-        renderedFragment: String,
-        translated: String,
-    ): CharSequence {
-        val normalizedCue = CaptionCue.normalize(cueText)
-        val normalizedFragment = CaptionCue.normalize(renderedFragment)
-        if (normalizedCue.isEmpty() || normalizedFragment.isEmpty()) return renderedFragment
-
-        val shouldDisplayBlock = normalizedCue == normalizedFragment ||
-                normalizedCue.endsWith(normalizedFragment)
-        return if (shouldDisplayBlock) {
-            BilingualFormatter.format(normalizedCue, translated, session)
-        } else {
-            ""
         }
     }
 
@@ -531,15 +942,21 @@ object CaptionHook : BaseHook {
             val now = System.currentTimeMillis()
             val snapshot = synchronized(rendererStates) {
                 rendererStates.entries
-                    .filter { (_, state) -> now - state.updatedAtMs <= RENDERER_STATE_TTL_MS }
+                    .filter { (renderer, state) ->
+                        val v = renderer as? View
+                        val alive = v == null || (v.isAttachedToWindow && v.isShown)
+                        alive && now - state.updatedAtMs <= RENDERER_STATE_TTL_MS
+                    }
                     .map { (renderer, state) -> renderer to state }
             }
+            if (snapshot.isEmpty()) return@post
 
             val formatted = formatCaption(normalized)
             val hasRichSpans = formatted is Spanned &&
                 formatted.getSpans(0, formatted.length, Any::class.java).isNotEmpty()
             if (!hasRichSpans && formatted.toString() == normalized) return@post
 
+            // 1. Exact single-renderer match (plus rolling ASR prefix match if line grew while HTTP was in flight)
             val exactTargets = snapshot.filter { (_, state) -> state.normalizedText == normalized }
             if (exactTargets.isNotEmpty()) {
                 for ((renderer, state) in exactTargets) {
@@ -548,17 +965,17 @@ object CaptionHook : BaseHook {
                 return@post
             }
 
-            val coveredTargets = snapshot
-                .filter { (_, state) -> state.normalizedText.isNotEmpty() && normalized.contains(state.normalizedText) }
-                .sortedBy { (_, state) -> state.sequence }
-            if (coveredTargets.isEmpty()) return@post
-
-            for ((renderer, state) in coveredTargets.dropLast(1)) {
-                invokeRenderer(renderer, state.method, "", source, normalized.length)
+            val growingTargets = snapshot.filter { (_, state) ->
+                state.normalizedText.length > normalized.length &&
+                    state.normalizedText.startsWith(normalized, ignoreCase = true) &&
+                    normalized.length * 100 >= state.normalizedText.length * 60
             }
-
-            val anchor = coveredTargets.last()
-            invokeRenderer(anchor.first, anchor.second.method, formatted, source, normalized.length)
+            if (growingTargets.isNotEmpty()) {
+                for ((renderer, state) in growingTargets) {
+                    val liveFormatted = formatCaption(state.normalizedText)
+                    invokeRenderer(renderer, state.method, liveFormatted, "${source}_prefix", state.normalizedText.length)
+                }
+            }
         }
     }
 
@@ -569,9 +986,21 @@ object CaptionHook : BaseHook {
         source: String,
         originalLength: Int,
     ) {
+        synchronized(rendererStates) {
+            val prev = rendererStates[renderer]
+            if (prev != null) {
+                rendererStates[renderer] = prev.copy(lastFormatted = text)
+            }
+        }
         runCatching {
             applyingTranslatedText.set(true)
             method.invoke(renderer, text)
+            enforceSpansOnRenderer(renderer, text)
+            // Trigger parent SubtitleWindowView.onMeasure() so the window expands to the new bilingual height/width
+            (renderer as? View)?.parent?.let { p ->
+                p.requestLayout()
+                if (p is View) p.invalidate()
+            }
         }.onSuccess {
             if (text.isNotEmpty()) {
                 logV(name, "Refreshed visible caption from $source, length=$originalLength")
@@ -610,9 +1039,9 @@ object CaptionHook : BaseHook {
         val builderClass = addLineMethod?.declaredClass ?: return null
         val candidates = builderClass.methods.filter { method ->
             method.isMethod &&
-                    method.paramCount == 0 &&
-                    method.returnTypeName != "void" &&
-                    method.returnType?.hasAtLeastListFields(count = 3) == true
+                method.paramCount == 0 &&
+                method.returnTypeName != "void" &&
+                method.returnType?.hasAtLeastListFields(count = 3) == true
         }
 
         return candidates.singleOrNull() ?: candidates.firstOrNull()
@@ -651,9 +1080,9 @@ object CaptionHook : BaseHook {
             }
         }.filter { method ->
             method.isMethod &&
-                    !Modifier.isAbstract(method.modifiers) &&
-                    !Modifier.isNative(method.modifiers) &&
-                    method.declaredClass?.hasInstanceFieldTypeInHierarchy(EDITABLE_TYPE) == true
+                !Modifier.isAbstract(method.modifiers) &&
+                !Modifier.isNative(method.modifiers) &&
+                method.declaredClass?.hasInstanceFieldTypeInHierarchy(EDITABLE_TYPE) == true
         }
 
     private fun DexKitBridge.findCaptionOverlayUpdateMethods(): List<MethodData> =
@@ -665,11 +1094,11 @@ object CaptionHook : BaseHook {
         }.filter { method ->
             val declaredClass = method.declaredClass
             method.isMethod &&
-                    !Modifier.isAbstract(method.modifiers) &&
-                    !Modifier.isNative(method.modifiers) &&
-                    declaredClass != null &&
-                    !declaredClass.hasSuperClass(LITHO_COMPONENT_HOST_TYPE) &&
-                    declaredClass.hasInstanceFieldTypeInHierarchy(SPARSE_ARRAY_TYPE)
+                !Modifier.isAbstract(method.modifiers) &&
+                !Modifier.isNative(method.modifiers) &&
+                declaredClass != null &&
+                !declaredClass.hasSuperClass(LITHO_COMPONENT_HOST_TYPE) &&
+                declaredClass.hasInstanceFieldTypeInHierarchy(SPARSE_ARRAY_TYPE)
         }
 
     private fun DexKitBridge.findCaptionTrackClassName(): String? =
@@ -692,8 +1121,8 @@ object CaptionHook : BaseHook {
             }
         }.filter { method ->
             method.isMethod &&
-                    !Modifier.isAbstract(method.modifiers) &&
-                    !Modifier.isNative(method.modifiers)
+                !Modifier.isAbstract(method.modifiers) &&
+                !Modifier.isNative(method.modifiers)
         }
 
     private const val NON_DECREASING_SUBTITLE_TIME_ERROR =
@@ -703,11 +1132,17 @@ object CaptionHook : BaseHook {
     private const val EDITABLE_TYPE = "android.text.Editable"
     private const val SPARSE_ARRAY_TYPE = "android.util.SparseArray"
     private const val LITHO_COMPONENT_HOST_TYPE = "com.facebook.litho.ComponentHost"
-    private const val RENDERER_STATE_TTL_MS = 2_000L
+    private const val RENDERER_STATE_TTL_MS = 10_000L
+    private const val ASR_DEBOUNCE_MS = 160L
+    private const val ASR_THROTTLE_MS = 380L
+    private const val SUBTITLE_WINDOW_VIEW_CLASS =
+        "com.google.android.libraries.youtube.player.subtitles.ui.SubtitleWindowView"
+    private val PRIMITIVE_TYPES = setOf("boolean", "byte", "char", "short", "int", "long", "float", "double")
 
     private data class RendererState(
         val method: Method,
         val normalizedText: String,
+        val lastFormatted: CharSequence?,
         val sequence: Long,
         val updatedAtMs: Long,
     )

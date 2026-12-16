@@ -124,16 +124,14 @@ object DictionaryService {
         lookupExecutor.execute {
             val explanation = runCatching {
                 if (PolyglotRuntime.config.openAiApiKey.isNotBlank()) {
-                    val prompt = "用简明中文（不超过80字）解释单词 \"$word\" 在下面这句英文台词中的具体含义、词性与地道用法：\n\"$sentence\""
-                    OpenAICompatibleTranslator.translate(
-                        TranslationRequest(
-                            texts = listOf(prompt),
-                            sourceLanguage = "en",
-                            targetLanguage = PolyglotRuntime.config.targetLanguage,
-                            context = "AI context word explanation",
-                            timeoutMs = 20_000,
-                        ),
-                    ).texts.firstOrNull().orEmpty()
+                    val sys = "你是一位地道、简明的英语精听与词汇教练。请直接给出解释，不要多余寒暄。"
+                    val prompt = "用简明中文（不超过90字）解释单词 \"$word\" 在下面这句英文台词中的具体含义、词性与地道搭配用法：\n\"$sentence\""
+                    OpenAICompatibleTranslator.chatCompletion(
+                        systemPrompt = sys,
+                        userPrompt = prompt,
+                        timeoutMs = 20_000,
+                        temperature = 0.3,
+                    )
                 } else {
                     val wordTrans = TranslationManager.translateForConnectivityTest(
                         text = word,

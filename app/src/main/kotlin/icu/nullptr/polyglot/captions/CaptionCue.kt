@@ -15,9 +15,26 @@ data class CaptionCue(
         const val UNKNOWN_TIME_MS = -1L
         const val UNKNOWN_WINDOW_ID = -1
 
-        private val whitespace = Regex("\\s+")
+        private val zeroWidthChars = Regex("[\\u200B-\\u200D\\uFEFF]")
+        private val unicodeSpaces = Regex("[\\u00A0\\u2007\\u202F\\s]+")
 
-        fun normalize(text: String): String =
-            text.replace(whitespace, " ").trim()
+        fun normalize(text: String): String {
+            if (text.isEmpty()) return ""
+            var s = text
+                .replace(zeroWidthChars, "")
+                .replace(unicodeSpaces, " ")
+                .trim()
+            if ('&' in s) {
+                s = s
+                    .replace("&nbsp;", " ")
+                    .replace("&#39;", "'")
+                    .replace("&apos;", "'")
+                    .replace("&quot;", "\"")
+                    .replace("&amp;", "&")
+                    .replace(unicodeSpaces, " ")
+                    .trim()
+            }
+            return s
+        }
     }
 }

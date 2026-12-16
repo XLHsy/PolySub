@@ -6,3 +6,7 @@ local.properties
 *.iml
 .idea/
 release/
+*.jks
+*.keystore
+*.p12
+.agent/

@@ -79,14 +79,20 @@ object MediaSessionHook : BaseHook {
             val session = chain.thisObject as? MediaSession ?: return@findAndHookAfter
             rememberSession(session)
             val meta = chain.getArg(0) as? MediaMetadata ?: return@findAndHookAfter
-            val id = meta.getString(MediaMetadata.METADATA_KEY_MEDIA_ID).orEmpty()
-            val title = meta.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
-            val dur = meta.getLong(MediaMetadata.METADATA_KEY_DURATION)
-            val identity = "$id|$title|$dur"
-            if (title.isNotBlank() && identity != lastMediaIdentity) {
+            val id = meta.getString(MediaMetadata.METADATA_KEY_MEDIA_ID).orEmpty().trim()
+            val title = meta.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().trim()
+            if (title.isBlank()) return@findAndHookAfter
+
+            // Ignore duration/artwork updates for the same video! YouTube frequently fires setMetadata
+            // first with duration=0 and a second later with the resolved duration, which previously
+            // triggered a false video-change reset and wiped the freshly loaded subtitle timeline.
+            val identity = if (id.isNotEmpty()) "$id|$title" else title
+            if (identity != lastMediaIdentity) {
+                val prevTitle = lastMediaIdentity.substringAfter('|', lastMediaIdentity)
+                val isSameTitleFillingId = prevTitle == title && (id.isEmpty() || !lastMediaIdentity.contains('|'))
                 val hadPrevious = lastMediaIdentity.isNotBlank()
                 lastMediaIdentity = identity
-                if (hadPrevious) {
+                if (hadPrevious && !isSameTitleFillingId) {
                     setLoopCue(null)
                     CaptionHook.onHostVideoChanged("media_metadata")
                 }

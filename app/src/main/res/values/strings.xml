@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_description">Immersive bilingual subtitle translation for YouTube.</string>
+    <string name="app_description">Immersive bilingual YouTube subtitles, personal vocabulary highlighting, tap-to-lookup &amp; sentence looping.</string>
 
     <string name="enabled">Enabled</string>
     <string name="disabled">Disabled</string>
     <string name="selected">Selected</string>
     <string name="not_set">Not set</string>
     <plurals name="hook_failed">
-        <item quantity="one">PolyglotYT: %d hook failed to install. Check logs for details.</item>
-        <item quantity="other">PolyglotYT: %d hooks failed to install. Check logs for details.</item>
+        <item quantity="one">PolyglotYT Learner: %d hook failed to install. Check logs for details.</item>
+        <item quantity="other">PolyglotYT Learner: %d hooks failed to install. Check logs for details.</item>
     </plurals>
 
     <string name="enable_module">Enable Module</string>

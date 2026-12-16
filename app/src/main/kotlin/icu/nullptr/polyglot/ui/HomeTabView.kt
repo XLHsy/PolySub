@@ -6,16 +6,16 @@ import android.graphics.Typeface
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
-import android.text.style.StyleSpan
-import android.text.style.UnderlineSpan
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import icu.nullptr.polyglot.captions.BilingualFormatter
 import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.core.PolyglotBridge
 import icu.nullptr.polyglot.core.PolyglotRuntime
@@ -24,323 +24,366 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class HomeTabView(
-    context: Context,
-    private val onJumpToVocabTab: () -> Unit,
-) : ScrollView(context) {
+class HomeTabView(context: Context) : ScrollView(context) {
 
+    private data class ColorSwatchHolder(
+        val key: String,
+        val hex: Int,
+        val ringView: FrameLayout,
+    )
+
+    private val p = UiKit.palette(context)
+
+    private val statusDot: View
     private val statusText: TextView
-    private val statVocabValue: TextView
-    private val statMasteredValue: TextView
-    private val statEncounterValue: TextView
+    private val stageModeLabel: TextView
     private val previewText: TextView
-    private val modeCards = ArrayList<Pair<String, LinearLayout>>()
-    private val colorChips = ArrayList<Pair<String, TextView>>()
+    private val modeSegments = ArrayList<Pair<String, TextView>>()
+    private val modeDescView: TextView
+    private val colorSwatches = ArrayList<ColorSwatchHolder>()
 
-    private val inlineGlossSwitch: Switch
-    private val tapLookupSwitch: Switch
-    private val autoPauseSwitch: Switch
-    private val floatingLrSwitch: Switch
+    private val inlineGlossSwitch: UiKit.PillSwitch
+    private val tapLookupSwitch: UiKit.PillSwitch
+    private val autoPauseSwitch: UiKit.PillSwitch
+    private val floatingLrSwitch: UiKit.PillSwitch
+
+    private var previewMaskRevealed = false
 
     init {
         isFillViewport = true
+        isVerticalScrollBarEnabled = false
+
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(context.dp(16f), context.dp(8f), context.dp(16f), context.dp(24f))
+            setPadding(context.dp(20f), context.dp(8f), context.dp(20f), context.dp(24f))
         }
 
-        // 1. Hero Dashboard Card
-        val heroCard = UiKit.card(context, topMarginDp = 4f).apply {
-            background = UiKit.rounded(0xFF1A2436.toInt(), context.dp(20f), 0x334FC3F7, context.dp(1f))
-        }
-        val heroTop = LinearLayout(context).apply {
+        // 1. Editorial Top Header
+        val topHeader = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, context.dp(6f), 0, context.dp(14f))
         }
-        val titleCol = LinearLayout(context).apply {
+        val brandCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = context.dp(12f)
+            }
             addView(TextView(context).apply {
-                text = "PolyglotYT · 英语精听版"
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
-                typeface = Typeface.DEFAULT_BOLD
+                text = "PolyglotYT Learner"
+                setTextColor(p.textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             })
         }
-        statusText = TextView(context).apply {
-            setTextColor(UiKit.ACCENT_CYAN)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        val statusRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(0, context.dp(3f), 0, 0)
         }
-        titleCol.addView(statusText)
+        statusDot = View(context).apply {
+            layoutParams = LinearLayout.LayoutParams(context.dp(6.5f), context.dp(6.5f)).apply {
+                marginEnd = context.dp(6f)
+            }
+        }
+        statusText = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        }
+        statusRow.addView(statusDot)
+        statusRow.addView(statusText)
+        brandCol.addView(statusRow)
 
         val openYtBtn = UiKit.button(
             context = context,
-            label = "▶ 打开 YouTube",
-            bgColor = UiKit.ACCENT_GOLD,
-            textColor = 0xFF12161F.toInt(),
+            label = "打开 YouTube",
+            bgColor = p.accent,
+            textColor = p.accentOnFill,
+            icon = UiIcons.Icon.PLAY,
+            compact = true,
+            rippleColor = p.ripple,
         ) {
             PolyglotBridge.grantUriToYouTube(context)
             val launch = context.packageManager.getLaunchIntentForPackage(PolyglotBridge.YOUTUBE_PACKAGE)
             if (launch != null) {
                 context.startActivity(launch)
             } else {
-                Toast.makeText(context, "未找到已安装的 YouTube 客户端", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "未找到 YouTube 客户端", Toast.LENGTH_SHORT).show()
             }
         }
-        heroTop.addView(titleCol)
-        heroTop.addView(openYtBtn)
-        heroCard.addView(heroTop)
 
-        // Stats Row
-        val statsRow = LinearLayout(context).apply {
+        topHeader.addView(brandCol)
+        topHeader.addView(openYtBtn)
+        container.addView(topHeader)
+
+        // 2. Hero Element: Interactive Cinema Screening Stage (always dark like a real video frame!)
+        val cinemaStage = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiKit.rounded(0xFF0A0A0D.toInt(), context.dp(20f), if (p.isDark) 0x1AFFFFFF else 0x18000000, context.dp(1f))
+            setPadding(context.dp(18f), context.dp(14f), context.dp(18f), context.dp(14f))
+            minimumHeight = context.dp(158f)
+            setOnClickListener {
+                if (PolyglotRuntime.config.learningMode == ConfigManager.LEARNING_MASKED_TRANSLATION) {
+                    previewMaskRevealed = !previewMaskRevealed
+                    refreshPreview()
+                }
+            }
+        }
+
+        val stageTopBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        stageModeLabel = TextView(context).apply {
+            setTextColor(0x99FFFFFF.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        stageTopBar.addView(stageModeLabel)
+        stageTopBar.addView(TextView(context).apply {
+            text = "实时预览"
+            setTextColor(0x66FFFFFF)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        })
+        cinemaStage.addView(stageTopBar)
+
+        val subtitleArea = FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = context.dp(14f) }
+                0,
+                1f,
+            ).apply {
+                topMargin = context.dp(14f)
+                bottomMargin = context.dp(14f)
+            }
         }
-
-        fun makeStatBox(label: String, accent: Int): Pair<LinearLayout, TextView> {
-            val box = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                background = UiKit.rounded(0xFF131B29.toInt(), context.dp(14f))
-                setPadding(context.dp(10f), context.dp(10f), context.dp(10f), context.dp(10f))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = context.dp(8f)
-                }
-                setOnClickListener { onJumpToVocabTab() }
-            }
-            val valView = TextView(context).apply {
-                text = "0"
-                setTextColor(accent)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-                typeface = Typeface.DEFAULT_BOLD
-            }
-            val lblView = TextView(context).apply {
-                text = label
-                setTextColor(UiKit.TEXT_SECONDARY)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            }
-            box.addView(valView)
-            box.addView(lblView)
-            return box to valView
-        }
-
-        val (b1, v1) = makeStatBox("词库总词数", UiKit.ACCENT_GOLD_TEXT)
-        val (b2, v2) = makeStatBox("已掌握", UiKit.ACCENT_GREEN)
-        val (b3, v3) = makeStatBox("视频偶遇次数", UiKit.ACCENT_CYAN)
-        (b3.layoutParams as LinearLayout.LayoutParams).marginEnd = 0
-        statVocabValue = v1
-        statMasteredValue = v2
-        statEncounterValue = v3
-        statsRow.addView(b1)
-        statsRow.addView(b2)
-        statsRow.addView(b3)
-        heroCard.addView(statsRow)
-        container.addView(heroCard)
-
-        // 2. Live Subtitle Preview Card
-        val previewCard = UiKit.card(context)
-        previewCard.addView(UiKit.sectionTitle(context, "字幕渲染实时预览", "修改下方模式或配色后，在 YouTube 内无需重启即时生效"))
         previewText = TextView(context).apply {
             gravity = Gravity.CENTER
-            background = UiKit.rounded(0xFF0A0D12.toInt(), context.dp(14f), 0x22FFFFFF, context.dp(1f))
-            setPadding(context.dp(14f), context.dp(14f), context.dp(14f), context.dp(14f))
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setLineSpacing(0f, 1.32f)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER,
+            )
+        }
+        subtitleArea.addView(previewText)
+        cinemaStage.addView(subtitleArea)
+
+        // Subtle cinema scrub bar
+        val scrubTrack = FrameLayout(context).apply {
+            background = UiKit.rounded(0x28FFFFFF, context.dp(2f))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, context.dp(2.5f))
+            addView(
+                View(context).apply {
+                    background = UiKit.rounded(0xFFE53935.toInt(), context.dp(2f))
+                    layoutParams = FrameLayout.LayoutParams(context.dp(116f), ViewGroup.LayoutParams.MATCH_PARENT)
+                },
+            )
+        }
+        cinemaStage.addView(scrubTrack)
+        container.addView(cinemaStage)
+
+        // 3. Compact 4-Mode Segmented Control directly beneath the stage
+        val segTrack = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = UiKit.rounded(p.bgElevated, context.dp(14f))
+            setPadding(context.dp(3.5f), context.dp(3.5f), context.dp(3.5f), context.dp(3.5f))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = context.dp(10f) }
+            ).apply { topMargin = context.dp(16f) }
         }
-        previewCard.addView(previewText)
-        container.addView(previewCard)
-
-        // 3. Learning Mode Selector Card
-        val modeCard = UiKit.card(context)
-        modeCard.addView(UiKit.sectionTitle(context, "字幕学习模式（类 Language Reactor / Relingo）"))
 
         val modeDefs = listOf(
-            Triple(
-                ConfigManager.LEARNING_BILINGUAL_HIGHLIGHT,
-                "🌟 双语字幕 + 生词高亮（默认推荐）",
-                "同时显示英文原句与中文翻译，自动把你生词本里的单词（含过去式/复数等变形）高亮标注。",
-            ),
-            Triple(
-                ConfigManager.LEARNING_SEMI_IMMERSIVE,
-                "🧠 半沉浸提示模式（隐藏整句译文）",
-                "不显示整句中文翻译，只在原文字幕中给你的生词附上简明释义，训练直接听懂英文句子。",
-            ),
-            Triple(
-                ConfigManager.LEARNING_MASKED_TRANSLATION,
-                "👂 盲听遮罩模式（轻点揭晓译文）",
-                "平时遮挡中文译文练听力，遇到没听懂的句子手指轻点一下字幕即可立即显示该句译文。",
-            ),
-            Triple(
-                ConfigManager.LEARNING_CLASSIC_TRANSLATE,
-                "💬 传统纯双语翻译",
-                "原版纯净翻译体验，不做生词匹配与高亮。",
-            ),
+            ConfigManager.LEARNING_BILINGUAL_HIGHLIGHT to "双语高亮",
+            ConfigManager.LEARNING_SEMI_IMMERSIVE to "半沉浸",
+            ConfigManager.LEARNING_MASKED_TRANSLATION to "盲听",
+            ConfigManager.LEARNING_CLASSIC_TRANSLATE to "纯译文",
         )
-
-        for ((key, title, desc) in modeDefs) {
-            val item = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(context.dp(13f), context.dp(11f), context.dp(13f), context.dp(11f))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = context.dp(9f) }
-                addView(TextView(context).apply {
-                    text = title
-                    setTextColor(UiKit.TEXT_PRIMARY)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-                    typeface = Typeface.DEFAULT_BOLD
-                })
-                addView(TextView(context).apply {
-                    text = desc
-                    setTextColor(UiKit.TEXT_SECONDARY)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    setPadding(0, context.dp(3f), 0, 0)
-                })
+        for ((key, label) in modeDefs) {
+            val tv = TextView(context).apply {
+                text = label
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                gravity = Gravity.CENTER
+                setPadding(context.dp(4f), context.dp(9f), context.dp(4f), context.dp(9f))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
+                    previewMaskRevealed = false
                     PolyglotRuntime.config.learningMode = key
                     refreshState()
                 }
             }
-            modeCards += key to item
-            modeCard.addView(item)
+            modeSegments += key to tv
+            segTrack.addView(tv)
         }
-        container.addView(modeCard)
+        container.addView(segTrack)
 
-        // 4. Highlight Color & Interactive Controls Card
-        val interactCard = UiKit.card(context)
-        interactCard.addView(UiKit.sectionTitle(context, "高亮配色与 Language Reactor 交互"))
+        modeDescView = TextView(context).apply {
+            setTextColor(p.textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setPadding(context.dp(2f), context.dp(8f), context.dp(2f), context.dp(14f))
+        }
+        container.addView(modeDescView)
+        container.addView(UiKit.divider(context, p = p))
 
+        // 4. Inline Highlight Color Row (De-boxed editorial style)
         val colorRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                topMargin = context.dp(10f)
-                bottomMargin = context.dp(6f)
-            }
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(context.dp(2f), context.dp(13f), context.dp(2f), context.dp(13f))
         }
-        val colors = listOf(
-            Triple(ConfigManager.COLOR_GOLD, "琥珀金", 0xFFFFD54F.toInt()),
-            Triple(ConfigManager.COLOR_CYAN, "天空蓝", 0xFF4FC3F7.toInt()),
-            Triple(ConfigManager.COLOR_GREEN, "薄荷绿", 0xFF81C784.toInt()),
-            Triple(ConfigManager.COLOR_CORAL, "珊瑚橙", 0xFFFF8A65.toInt()),
+        colorRow.addView(TextView(context).apply {
+            text = "生词高亮色"
+            setTextColor(p.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+
+        val swatchDefs = listOf(
+            ConfigManager.COLOR_GOLD to 0xFFFFD54F.toInt(),
+            ConfigManager.COLOR_CYAN to 0xFF38BDF8.toInt(),
+            ConfigManager.COLOR_GREEN to 0xFF4ADE80.toInt(),
+            ConfigManager.COLOR_CORAL to 0xFFFB923C.toInt(),
         )
-        for ((cKey, cName, cHex) in colors) {
-            val chip = TextView(context).apply {
-                text = "● $cName"
-                setTextColor(cHex)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                setPadding(context.dp(8f), context.dp(8f), context.dp(8f), context.dp(8f))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = context.dp(6f)
+        swatchDefs.forEachIndexed { idx, (cKey, cHex) ->
+            val ring = FrameLayout(context).apply {
+                val outerPx = context.dp(28f)
+                layoutParams = LinearLayout.LayoutParams(outerPx, outerPx).apply {
+                    if (idx < swatchDefs.lastIndex) marginEnd = context.dp(10f)
                 }
+                addView(
+                    View(context).apply {
+                        val dotPx = context.dp(16f)
+                        layoutParams = FrameLayout.LayoutParams(dotPx, dotPx, Gravity.CENTER)
+                        background = UiKit.rounded(cHex, dotPx / 2)
+                    },
+                )
                 setOnClickListener {
                     PolyglotRuntime.config.highlightColor = cKey
                     refreshState()
                 }
             }
-            colorChips += cKey to chip
-            colorRow.addView(chip)
+            colorSwatches += ColorSwatchHolder(cKey, cHex, ring)
+            colorRow.addView(ring)
         }
-        interactCard.addView(colorRow)
-        interactCard.addView(UiKit.divider(context))
+        container.addView(colorRow)
+        container.addView(UiKit.divider(context, p = p))
 
+        // 5. Clean Unboxed Switch List (Hairline dividers, plain human copy)
         val (r1, sw1) = UiKit.switchRow(
-            context,
-            "在生词旁附带[括号简明释义]",
-            "例如显示 resilient[有韧性的]，无需暂停即可扫一眼词义",
-            PolyglotRuntime.config.inlineGlossEnabled,
+            context = context,
+            title = "生词下方附简义",
+            subtitle = "额外列出本句生词释义（半沉浸模式默认开启）",
+            initialChecked = PolyglotRuntime.config.inlineGlossEnabled,
+            p = p,
         ) {
             PolyglotRuntime.config.inlineGlossEnabled = it
             refreshPreview()
         }
         inlineGlossSwitch = sw1
-        interactCard.addView(r1)
+        container.addView(r1)
+        container.addView(UiKit.divider(context, p = p))
 
         val (r2, sw2) = UiKit.switchRow(
-            context,
-            "点词查词 & 一键加生词本",
-            "看视频时手指轻点字幕任意英文单词，弹出音标发音与语境释义卡",
-            PolyglotRuntime.config.tapLookupEnabled,
+            context = context,
+            title = "点词查词",
+            subtitle = "轻点字幕中的英文单词弹出词典与发音",
+            initialChecked = PolyglotRuntime.config.tapLookupEnabled,
+            p = p,
         ) { PolyglotRuntime.config.tapLookupEnabled = it }
         tapLookupSwitch = sw2
-        interactCard.addView(r2)
+        container.addView(r2)
+        container.addView(UiKit.divider(context, p = p))
 
         val (r3, sw3) = UiKit.switchRow(
-            context,
-            "查词时自动暂停视频",
-            "打开词卡自动暂停，关闭词卡后自动继续播放",
-            PolyglotRuntime.config.autoPauseOnLookup,
+            context = context,
+            title = "查词时自动暂停",
+            subtitle = "关闭词卡后自动恢复播放",
+            initialChecked = PolyglotRuntime.config.autoPauseOnLookup,
+            p = p,
         ) { PolyglotRuntime.config.autoPauseOnLookup = it }
         autoPauseSwitch = sw3
-        interactCard.addView(r3)
+        container.addView(r3)
+        container.addView(UiKit.divider(context, p = p))
 
         val (r4, sw4) = UiKit.switchRow(
-            context,
-            "播放器显示精听悬浮控制条",
-            "呼出播放器控制栏时同步显示 ⏮上句 · 🔄重播 · 🔁单句循环 · ⏭下句 · 📜台词本（也可长按播放器右上角翻译图标呼出）",
-            PolyglotRuntime.config.showFloatingLrBar,
+            context = context,
+            title = "视频内精听胶囊",
+            subtitle = "在播放器边缘显示单句重播、循环与台词本",
+            initialChecked = PolyglotRuntime.config.showFloatingLrBar,
+            p = p,
         ) { PolyglotRuntime.config.showFloatingLrBar = it }
         floatingLrSwitch = sw4
-        interactCard.addView(r4)
+        container.addView(r4)
 
-        container.addView(interactCard)
         addView(container)
         refreshState()
     }
 
     fun refreshState() {
         val cfg = PolyglotRuntime.config
-        val vocab = PolyglotRuntime.vocab
-
         val lastSeen = cfg.lastHostSeenMs
-        statusText.text = if (lastSeen > 0L) {
-            val t = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(lastSeen))
-            "● 已与 YouTube 实时连通（最近同步 $t）"
+        if (lastSeen > 0L) {
+            val t = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(lastSeen))
+            statusDot.background = UiKit.rounded(p.success, context.dp(4f))
+            statusText.text = "已连接 YouTube ($t)"
+            statusText.setTextColor(p.textSecondary)
         } else {
-            "● 模块就绪 · 打开 YouTube 即可自动连通"
+            statusDot.background = UiKit.rounded(p.textMuted, context.dp(4f))
+            statusText.text = "打开 YouTube 后自动生效"
+            statusText.setTextColor(p.textMuted)
         }
 
-        statVocabValue.text = vocab.activeCount().toString()
-        statMasteredValue.text = vocab.masteredCount().toString()
-        statEncounterValue.text = vocab.totalEncounters().toString()
-
-        for ((key, cardView) in modeCards) {
+        for ((key, tv) in modeSegments) {
             val active = cfg.learningMode == key
-            cardView.background = UiKit.rounded(
-                fillColor = if (active) 0xFF23324A.toInt() else UiKit.BG_ELEVATED,
-                radiusPx = context.dp(14f),
-                strokeColor = if (active) UiKit.ACCENT_CYAN else 0,
-                strokeWidth = if (active) context.dp(1.5f) else 0,
-            )
+            tv.background = if (active) {
+                UiKit.rounded(
+                    fillColor = if (p.isDark) 0xFF2B2B34.toInt() else Color.WHITE,
+                    radiusPx = context.dp(11f),
+                    strokeColor = if (p.isDark) 0x1AFFFFFF else 0x12000000,
+                    strokeWidth = context.dp(1f),
+                )
+            } else {
+                null
+            }
+            tv.setTextColor(if (active) p.textPrimary else p.textSecondary)
+            tv.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         }
 
-        for ((cKey, chip) in colorChips) {
-            val active = cfg.highlightColor == cKey
-            chip.background = UiKit.rounded(
-                fillColor = if (active) 0xFF263349.toInt() else UiKit.BG_INPUT,
-                radiusPx = context.dp(11f),
-                strokeColor = if (active) cfg.highlightColorInt() else 0,
-                strokeWidth = if (active) context.dp(1.3f) else 0,
-            )
+        modeDescView.text = when (cfg.learningMode) {
+            ConfigManager.LEARNING_SEMI_IMMERSIVE -> "隐藏整句中文翻译，仅高亮生词并在下方提示简义"
+            ConfigManager.LEARNING_MASKED_TRANSLATION -> "默认遮挡中文译文练听力，轻点上方预览或视频字幕即可揭晓"
+            ConfigManager.LEARNING_CLASSIC_TRANSLATE -> "纯净双语对照，不做生词高亮"
+            else -> "中英双语对照，自动高亮生词本内的词汇及其变形"
         }
 
-        if (inlineGlossSwitch.isChecked != cfg.inlineGlossEnabled) inlineGlossSwitch.isChecked = cfg.inlineGlossEnabled
-        if (tapLookupSwitch.isChecked != cfg.tapLookupEnabled) tapLookupSwitch.isChecked = cfg.tapLookupEnabled
-        if (autoPauseSwitch.isChecked != cfg.autoPauseOnLookup) autoPauseSwitch.isChecked = cfg.autoPauseOnLookup
-        if (floatingLrSwitch.isChecked != cfg.showFloatingLrBar) floatingLrSwitch.isChecked = cfg.showFloatingLrBar
+        stageModeLabel.text = when (cfg.learningMode) {
+            ConfigManager.LEARNING_SEMI_IMMERSIVE -> "半沉浸"
+            ConfigManager.LEARNING_MASKED_TRANSLATION -> if (previewMaskRevealed) "盲听（已揭晓）" else "盲听（点击预览试看）"
+            ConfigManager.LEARNING_CLASSIC_TRANSLATE -> "纯译文"
+            else -> "双语高亮"
+        }
+
+        for (sw in colorSwatches) {
+            val active = cfg.highlightColor == sw.key
+            sw.ringView.background = if (active) {
+                UiKit.rounded(
+                    fillColor = Color.TRANSPARENT,
+                    radiusPx = context.dp(14f),
+                    strokeColor = if (p.isDark) sw.hex else p.textPrimary,
+                    strokeWidth = context.dp(1.8f),
+                )
+            } else {
+                null
+            }
+        }
+
+        inlineGlossSwitch.setChecked(cfg.inlineGlossEnabled, animate = false)
+        tapLookupSwitch.setChecked(cfg.tapLookupEnabled, animate = false)
+        autoPauseSwitch.setChecked(cfg.autoPauseOnLookup, animate = false)
+        floatingLrSwitch.setChecked(cfg.showFloatingLrBar, animate = false)
 
         refreshPreview()
     }
@@ -348,10 +391,14 @@ class HomeTabView(
     private fun refreshPreview() {
         val cfg = PolyglotRuntime.config
         val color = cfg.highlightColorInt()
+        val transColor = BilingualFormatter.translationLineColor(cfg.highlightColor)
         val sb = SpannableStringBuilder()
         when (cfg.learningMode) {
             ConfigManager.LEARNING_CLASSIC_TRANSLATE -> {
-                sb.append("This represents an unprecedented breakthrough.\n这代表着一次史无前例的重大突破。")
+                sb.append("This represents an unprecedented breakthrough.\n")
+                val trStart = sb.length
+                sb.append("这代表着一次史无前例的重大突破。")
+                sb.setSpan(ForegroundColorSpan(transColor), trStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
             else -> {
                 sb.append("This represents an ")
@@ -359,33 +406,38 @@ class HomeTabView(
                 sb.append("unprecedented")
                 val e1 = sb.length
                 sb.setSpan(ForegroundColorSpan(color), s1, e1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                sb.setSpan(StyleSpan(Typeface.BOLD), s1, e1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                sb.setSpan(UnderlineSpan(), s1, e1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                if (cfg.learningMode == ConfigManager.LEARNING_SEMI_IMMERSIVE || cfg.inlineGlossEnabled) {
-                    val gs = sb.length
-                    sb.append("[史无前例的]")
-                    sb.setSpan(ForegroundColorSpan(0xFFFFE082.toInt()), gs, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                }
                 sb.append(" ")
                 val s2 = sb.length
                 sb.append("breakthrough")
                 val e2 = sb.length
                 sb.setSpan(ForegroundColorSpan(color), s2, e2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                sb.setSpan(StyleSpan(Typeface.BOLD), s2, e2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                sb.setSpan(UnderlineSpan(), s2, e2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                if (cfg.learningMode == ConfigManager.LEARNING_SEMI_IMMERSIVE || cfg.inlineGlossEnabled) {
+                sb.append(".")
+
+                val showGloss = cfg.learningMode == ConfigManager.LEARNING_SEMI_IMMERSIVE || cfg.inlineGlossEnabled
+                if (showGloss) {
+                    sb.append("\n")
                     val gs = sb.length
-                    sb.append("[重大突破]")
+                    sb.append("unprecedented 史无前例的  ·  breakthrough 重大突破")
                     sb.setSpan(ForegroundColorSpan(0xFFFFE082.toInt()), gs, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
-                sb.append(".")
+
                 when (cfg.learningMode) {
-                    ConfigManager.LEARNING_BILINGUAL_HIGHLIGHT ->
-                        sb.append("\n这代表着一次史无前例的重大突破。")
+                    ConfigManager.LEARNING_BILINGUAL_HIGHLIGHT -> {
+                        sb.append("\n")
+                        val trStart = sb.length
+                        sb.append("这代表着一次史无前例的重大突破。")
+                        sb.setSpan(ForegroundColorSpan(transColor), trStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
                     ConfigManager.LEARNING_MASKED_TRANSLATION -> {
+                        sb.append("\n")
                         val ms = sb.length
-                        sb.append("\n🔒 点击显示中文译文")
-                        sb.setSpan(ForegroundColorSpan(0xFFB0BEC5.toInt()), ms, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        if (previewMaskRevealed) {
+                            sb.append("这代表着一次史无前例的重大突破。")
+                            sb.setSpan(ForegroundColorSpan(transColor), ms, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        } else {
+                            sb.append("· 轻点显示译文 ·")
+                            sb.setSpan(ForegroundColorSpan(0xFF8E8E98.toInt()), ms, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        }
                     }
                 }
             }

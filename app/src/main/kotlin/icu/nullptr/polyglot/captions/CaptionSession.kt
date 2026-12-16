@@ -1,5 +1,6 @@
 package icu.nullptr.polyglot.captions
 
+import android.os.SystemClock
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -14,52 +15,189 @@ class CaptionSession {
     )
 
     private val observedCues = ConcurrentHashMap<String, CaptionCue>()
+    private val knownCueTexts = ConcurrentHashMap.newKeySet<String>()
+    private val activeOverlayTexts = ConcurrentHashMap<String, Long>()
     private val renderedTexts = ConcurrentHashMap<String, Long>()
+    private val recentTranslations = Collections.synchronizedList(ArrayList<RecentTranslation>())
     private val revealedMasks = ConcurrentHashMap.newKeySet<String>()
     private val recordedEncounterPairs = ConcurrentHashMap.newKeySet<String>()
     private val observedCueCounter = AtomicInteger(0)
+
+    private data class RecentTranslation(
+        val original: String,
+        val translated: String,
+        val storedAtMs: Long,
+    )
 
     @Volatile
     private var lastTimelineSignature = ""
 
     fun translationFor(original: String?): String? {
         if (original == null) return null
-        return translations[normalize(original)]
+        val norm = normalize(original)
+        if (norm.isEmpty()) return null
+        translations[norm]?.let { return it }
+
+        // Rolling / karaoke ASR fallback: if the rendered line just grew by a few words while
+        // the next translation is still in flight, reuse the freshest close-prefix translation
+        // so Chinese subtitles stay visible continuously instead of flashing blank.
+        val now = SystemClock.uptimeMillis()
+        var best: RecentTranslation? = null
+        synchronized(recentTranslations) {
+            for (i in recentTranslations.lastIndex downTo 0) {
+                val entry = recentTranslations[i]
+                if (now - entry.storedAtMs > RECENT_ROLLING_TTL_MS) break
+                val prev = entry.original
+                if (prev.length >= 6 &&
+                    norm.length > prev.length &&
+                    norm.startsWith(prev, ignoreCase = true) &&
+                    prev.length * 100 >= norm.length * 60
+                ) {
+                    if (best == null || prev.length > best.original.length) {
+                        best = entry
+                    }
+                }
+            }
+        }
+        return best?.translated
     }
 
-    fun translatedCueContaining(fragment: String?): CaptionTranslation? {
-        val normalized = normalize(fragment.orEmpty())
-        if (normalized.isEmpty()) return null
+    fun hasExactTranslation(original: String?): Boolean {
+        if (original == null) return false
+        val norm = normalize(original)
+        return norm.isNotEmpty() && translations[norm] != null
+    }
 
-        for (cue in observedCues.values) {
-            val cueText = cue.normalizedText()
-            if (cueText == normalized || !cueText.contains(normalized)) continue
+    fun isKnownCueText(text: String): Boolean {
+        val norm = normalize(text)
+        return norm.isNotEmpty() && norm in knownCueTexts
+    }
 
-            val translated = translations[cueText] ?: continue
-            return CaptionTranslation(cueText, translated)
+    /**
+     * Marks cues delivered via YouTube's live overlay update hook as currently active on screen.
+     */
+    fun observeActiveOverlayCues(cues: Iterable<CaptionCue>): List<CaptionCue> {
+        val now = SystemClock.uptimeMillis()
+        // Prune stale active overlay entries older than 12 seconds
+        for ((k, ts) in activeOverlayTexts) {
+            if (now - ts > 12_000L) {
+                activeOverlayTexts.remove(k, ts)
+            }
+        }
+        val fresh = ArrayList<CaptionCue>()
+        for (cue in cues) {
+            val norm = cue.normalizedText()
+            if (norm.isEmpty()) continue
+            activeOverlayTexts[norm] = now
+            knownCueTexts.add(norm)
+            if (observeCue(cue)) {
+                fresh += cue
+            }
+        }
+        return fresh
+    }
+
+    /**
+     * Checks whether an ordered list of sibling renderer lines (e.g. line0 + line1 in the same
+     * `SubtitleWindowView`) is an exact multi-line split of a single currently-active cue.
+     *
+     * Never performs arbitrary substring `.contains()` matching across the whole video timeline,
+     * completely eliminating false blanking and wrong-timestamp subtitle flashes.
+     */
+    fun findExactCombinedCue(joinedText: String, currentPositionMs: Long): String? {
+        val norm = normalize(joinedText)
+        if (norm.isEmpty()) return null
+
+        val now = SystemClock.uptimeMillis()
+        val overlayTs = activeOverlayTexts[norm]
+        if (overlayTs != null && now - overlayTs <= 6_000L) {
+            return norm
+        }
+
+        if (norm in knownCueTexts) {
+            if (currentPositionMs < 0L) return norm
+            for (cue in observedCues.values) {
+                if (cue.normalizedText() != norm) continue
+                if (cue.startMs < 0L) return norm
+                val end = if (cue.endMs > cue.startMs) cue.endMs else (cue.startMs + 5_000L)
+                if (currentPositionMs in (cue.startMs - 2_000L)..(end + 2_000L)) {
+                    return norm
+                }
+            }
         }
         return null
     }
 
-    fun fullCueContaining(fragment: String?): String? {
+    /**
+     * Resolves the full sentence containing [fragment] near [currentPositionMs] for WordCardDialog context.
+     */
+    fun fullCueContaining(fragment: String?, currentPositionMs: Long = -1L): String? {
         val normalized = normalize(fragment.orEmpty())
         if (normalized.isEmpty()) return null
+        if (normalized in knownCueTexts) return normalized
+
+        val now = SystemClock.uptimeMillis()
+        for ((overlayText, ts) in activeOverlayTexts) {
+            if (now - ts <= 8_000L && overlayText.contains(normalized)) {
+                return overlayText
+            }
+        }
+
         var bestMatch: String? = null
         for (cue in observedCues.values) {
             val cueText = cue.normalizedText()
-            if (cueText == normalized) return cueText
-            if (cueText.contains(normalized)) {
-                if (bestMatch == null || cueText.length > bestMatch.length) {
-                    bestMatch = cueText
+            if (!cueText.contains(normalized)) continue
+            if (currentPositionMs >= 0L && cue.startMs >= 0L) {
+                val end = if (cue.endMs > cue.startMs) cue.endMs else (cue.startMs + 5_000L)
+                if (currentPositionMs !in (cue.startMs - 4_000L)..(end + 4_000L)) {
+                    continue
                 }
+            }
+            if (bestMatch == null || cueText.length > bestMatch.length) {
+                bestMatch = cueText
             }
         }
         return bestMatch ?: normalized
     }
 
+    /**
+     * Returns only a small sliding lookahead window of untranslated cues around [positionMs],
+     * avoiding flooding the HTTP translation queue with hundreds of cues at video startup.
+     */
+    fun lookaheadUntranslatedCues(positionMs: Long, windowAhead: Int = 12): List<String> {
+        val sorted = timelineCuesSorted()
+        if (sorted.isEmpty()) return emptyList()
+
+        val startIdx = if (positionMs >= 0L) {
+            (findCueIndexAt(positionMs, sorted) - 1).coerceAtLeast(0)
+        } else {
+            0
+        }
+        val endIdx = (startIdx + windowAhead).coerceAtMost(sorted.lastIndex)
+        val out = ArrayList<String>(windowAhead + 2)
+        for (i in startIdx..endIdx) {
+            val norm = sorted[i].normalizedText()
+            if (norm.isNotEmpty() && !BilingualFormatter.isNonSpeechCue(norm) && translations[norm] == null) {
+                out += norm
+            }
+        }
+        return out
+    }
+
     fun putTranslation(original: String?, translated: String?) {
         if (original == null || translated == null) return
-        translations[normalize(original)] = translated
+        val norm = normalize(original)
+        val cleanTrans = translated.trim()
+        if (norm.isNotEmpty() && cleanTrans.isNotEmpty()) {
+            translations[norm] = cleanTrans
+            val now = SystemClock.uptimeMillis()
+            synchronized(recentTranslations) {
+                recentTranslations.add(RecentTranslation(norm, cleanTrans, now))
+                if (recentTranslations.size > MAX_RECENT_ROLLING_ENTRIES) {
+                    recentTranslations.removeAt(0)
+                }
+            }
+        }
     }
 
     fun isMaskRevealed(original: String): Boolean =
@@ -79,15 +217,18 @@ class CaptionSession {
         return fresh
     }
 
-    /** Clears everything (used when source language itself changes). */
+    /** Clears everything (used when source language or translation provider/target changes). */
     fun clear() {
         translations.clear()
+        synchronized(recentTranslations) { recentTranslations.clear() }
         resetVideoTimeline()
     }
 
     /** Clears only the current video's timeline & per-video masks/encounters, keeping LRU translations. */
     fun resetVideoTimeline() {
         observedCues.clear()
+        knownCueTexts.clear()
+        activeOverlayTexts.clear()
         renderedTexts.clear()
         revealedMasks.clear()
         recordedEncounterPairs.clear()
@@ -97,18 +238,19 @@ class CaptionSession {
 
     /**
      * Called when YouTube builds a complete timeline object. If the timeline signature differs
-     * from the current video's timeline, resets old video cues first so two videos never mix!
+     * from the current video's timeline, resets old video cues first so two videos never mix.
      */
     fun replaceOrObserveTimeline(cues: List<CaptionCue>): List<CaptionCue> {
         if (cues.isEmpty()) return emptyList()
         val headSig = cues.take(4).joinToString("|") { "${it.startMs}:${it.normalizedText()}" } + "#${cues.size}"
         if (lastTimelineSignature.isNotEmpty() && lastTimelineSignature != headSig) {
             observedCues.clear()
+            knownCueTexts.clear()
+            activeOverlayTexts.clear()
             revealedMasks.clear()
             recordedEncounterPairs.clear()
             observedCueCounter.set(0)
         } else if (lastTimelineSignature.isEmpty() && observedCues.isNotEmpty()) {
-            // Transitioning from partial overlay cues of previous video to a fresh full timeline
             val firstNewStart = cues.first().startMs
             val existingStarts = observedCues.values.map { it.startMs }.filter { it >= 0L }
             if (existingStarts.isNotEmpty() && existingStarts.max() > firstNewStart + 15_000L) {
@@ -116,6 +258,8 @@ class CaptionSession {
                 val overlap = observedCues.values.any { it.normalizedText() in sampleNewTexts }
                 if (!overlap) {
                     observedCues.clear()
+                    knownCueTexts.clear()
+                    activeOverlayTexts.clear()
                     revealedMasks.clear()
                     recordedEncounterPairs.clear()
                     observedCueCounter.set(0)
@@ -127,7 +271,9 @@ class CaptionSession {
     }
 
     fun observeCue(cue: CaptionCue): Boolean {
-        if (cue.normalizedText().isEmpty()) return false
+        val norm = cue.normalizedText()
+        if (norm.isEmpty()) return false
+        knownCueTexts.add(norm)
         val previous = observedCues.putIfAbsent(cue.cacheKey(), cue)
         if (previous == null) {
             observedCueCounter.incrementAndGet()
@@ -146,11 +292,6 @@ class CaptionSession {
         return newCues
     }
 
-    fun untranslatedCues(limit: Int = 60): List<CaptionCue> =
-        timelineCuesSorted()
-            .filter { translations[it.normalizedText()] == null }
-            .take(limit)
-
     fun timelineCuesSorted(): List<CaptionCue> {
         val timed = observedCues.values
             .filter { it.startMs >= 0L && it.normalizedText().isNotEmpty() }
@@ -160,7 +301,6 @@ class CaptionSession {
                 .filter { it.normalizedText().isNotEmpty() }
                 .distinctBy { it.normalizedText() }
         }
-        // Deduplicate & collapse rolling ASR prefix fragments (e.g. "we are" -> "we are building")
         val result = ArrayList<CaptionCue>(timed.size)
         for (cue in timed) {
             val norm = cue.normalizedText()
@@ -170,7 +310,6 @@ class CaptionSession {
                 if (kotlin.math.abs(last.startMs - cue.startMs) < 180L && lastNorm == norm) {
                     continue
                 }
-                // Collapse rolling ASR prefix fragment into the fuller line
                 if (cue.startMs - last.startMs in 0L..3_200L &&
                     norm.length > lastNorm.length &&
                     norm.startsWith(lastNorm, ignoreCase = true)
@@ -183,7 +322,6 @@ class CaptionSession {
             val resolvedEnd = if (cue.endMs > cue.startMs) cue.endMs else (cue.startMs + 3_500L)
             result += cue.copy(endMs = resolvedEnd)
         }
-        // Clamp overlapping endMs to next cue's startMs when needed
         for (i in 0 until result.size - 1) {
             val cur = result[i]
             val next = result[i + 1]
@@ -226,10 +364,7 @@ class CaptionSession {
     private companion object {
         const val RENDERED_TEXT_LOG_INTERVAL_MS = 30_000L
         const val MAX_TRANSLATION_CACHE_SIZE = 2_000
+        const val MAX_RECENT_ROLLING_ENTRIES = 32
+        const val RECENT_ROLLING_TTL_MS = 10_000L
     }
-
-    data class CaptionTranslation(
-        val original: String,
-        val translated: String,
-    )
 }

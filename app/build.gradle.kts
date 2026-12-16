@@ -19,9 +19,9 @@ android {
     namespace = "icu.nullptr.polyglot"
 
     defaultConfig {
-        applicationId = "icu.nullptr.polyglot"
-        versionCode = 4
-        versionName = "0.4.0-learn"
+        applicationId = "io.github.xlhsy.polyglotlearner"
+        versionCode = 10
+        versionName = "1.0.0"
         minSdk = 28
         targetSdk = 37
         compileSdk = 37

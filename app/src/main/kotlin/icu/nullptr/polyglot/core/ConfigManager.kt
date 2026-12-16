@@ -51,7 +51,7 @@ class ConfigManager(
     // Language Reactor & Vocabulary Learning settings
     var learningMode: String by Pref("learning_mode", LEARNING_BILINGUAL_HIGHLIGHT)
     var highlightColor: String by Pref("highlight_color", COLOR_GOLD)
-    var inlineGlossEnabled: Boolean by Pref("inline_gloss_enabled", true)
+    var inlineGlossEnabled: Boolean by Pref("inline_gloss_enabled", false)
     var tapLookupEnabled: Boolean by Pref("tap_lookup_enabled", true)
     var autoPauseOnLookup: Boolean by Pref("auto_pause_on_lookup", true)
     var showFloatingLrBar: Boolean by Pref("show_floating_lr_bar", true)
@@ -65,6 +65,8 @@ class ConfigManager(
     var webdavPath: String by Pref("webdav_path", "PolyglotYT/polyglot_sync.json", syncAcrossProcesses = false)
     var gistToken: String by Pref("gist_token", "", syncAcrossProcesses = false)
     var gistId: String by Pref("gist_id", "", syncAcrossProcesses = false)
+    var safBackupUri: String by Pref("saf_backup_uri", "", syncAcrossProcesses = false)
+    var safBackupName: String by Pref("saf_backup_name", "", syncAcrossProcesses = false)
     var lastSyncTimeMs: Long by Pref("last_sync_time_ms", 0L, syncAcrossProcesses = false)
     var lastSyncSummary: String by Pref("last_sync_summary", "尚未同步", syncAcrossProcesses = false)
 
@@ -211,7 +213,11 @@ class ConfigManager(
             obj.get("auto_pause_on_lookup")?.takeIf { !it.isJsonNull }?.let { autoPauseOnLookup = it.asBoolean }
             obj.get("show_floating_lr_bar")?.takeIf { !it.isJsonNull }?.let { showFloatingLrBar = it.asBoolean }
             obj.get("include_mastered_highlights")?.takeIf { !it.isJsonNull }?.let { includeMasteredHighlights = it.asBoolean }
-            configUpdatedAt = maxOf(remoteUpdatedAt, System.currentTimeMillis())
+            configUpdatedAt = if (fromRemoteSync || remoteUpdatedAt <= 0L) {
+                maxOf(remoteUpdatedAt, System.currentTimeMillis())
+            } else {
+                remoteUpdatedAt
+            }
         } finally {
             suppressSyncPush = false
         }
@@ -262,9 +268,9 @@ class ConfigManager(
 
     fun highlightColorInt(): Int =
         when (highlightColor) {
-            COLOR_CYAN -> 0xFF4FC3F7.toInt()
-            COLOR_GREEN -> 0xFF81C784.toInt()
-            COLOR_CORAL -> 0xFFFF8A65.toInt()
+            COLOR_CYAN -> 0xFF38BDF8.toInt()
+            COLOR_GREEN -> 0xFF4ADE80.toInt()
+            COLOR_CORAL -> 0xFFFB923C.toInt()
             else -> 0xFFFFD54F.toInt()
         }
 
@@ -289,6 +295,7 @@ class ConfigManager(
         const val COLOR_GREEN = "green"
         const val COLOR_CORAL = "coral"
 
+        const val SYNC_GDRIVE_SAF = "gdrive_saf"
         const val SYNC_WEBDAV = "webdav"
         const val SYNC_GIST = "gist"
     }

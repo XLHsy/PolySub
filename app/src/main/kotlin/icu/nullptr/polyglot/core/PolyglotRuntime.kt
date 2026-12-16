@@ -7,14 +7,15 @@ import android.database.ContentObserver
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import icu.nullptr.polyglot.BuildConfig
 import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.vocab.VocabRepository
 import java.util.concurrent.Executors
 
 object PolyglotBridge {
-    const val AUTHORITY = "icu.nullptr.polyglot.provider"
+    const val MODULE_PACKAGE = BuildConfig.APPLICATION_ID
+    const val AUTHORITY = "${BuildConfig.APPLICATION_ID}.provider"
     const val YOUTUBE_PACKAGE = "com.google.android.youtube"
-    const val MODULE_PACKAGE = "icu.nullptr.polyglot"
 
     val BASE_URI: Uri = Uri.parse("content://$AUTHORITY")
     val CONFIG_URI: Uri = Uri.parse("content://$AUTHORITY/config")

@@ -20,8 +20,9 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import icu.nullptr.polyglot.core.PolyglotRuntime
+import icu.nullptr.polyglot.ui.UiIcons
+import icu.nullptr.polyglot.ui.UiKit
 import icu.nullptr.polyglot.vocab.DictionaryService
 import icu.nullptr.polyglot.vocab.EnglishLemmatizer
 import icu.nullptr.polyglot.vocab.VocabEntry
@@ -30,6 +31,11 @@ import icu.nullptr.polyglot.youtube.MediaSessionHook
 
 object WordCardDialog {
     private var activeDialog: Dialog? = null
+
+    fun dismissActive() {
+        runCatching { activeDialog?.dismiss() }
+        activeDialog = null
+    }
 
     fun show(
         activity: Activity,
@@ -45,6 +51,7 @@ object WordCardDialog {
         val initialLemma = EnglishLemmatizer.primaryLemma(cleanedWord)
         val initialSaved = PolyglotRuntime.vocab.findActive(cleanedWord)
 
+        val p = UiKit.DARK
         val dialog = Dialog(activity)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
@@ -59,240 +66,291 @@ object WordCardDialog {
 
         val rootCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(0xF51A1E29.toInt(), activity.dp(22f), strokeColor = 0x33FFFFFF, strokeWidth = activity.dp(1f))
-            setPadding(activity.dp(20f), activity.dp(18f), activity.dp(20f), activity.dp(18f))
+            background = roundedBg(
+                fillColor = 0xF7131317.toInt(),
+                radiusPx = activity.dp(24f),
+                strokeColor = p.strokeSubtle,
+                strokeWidth = activity.dp(1f),
+            )
+            setPadding(activity.dp(20f), activity.dp(12f), activity.dp(20f), activity.dp(18f))
         }
+        rootCard.addView(UiKit.sheetHandle(activity, p))
 
-        // Top row: Word + Lemma + Pronounce button
+        // Top Header: Large Serif Headword + Entire Title Area Clickable to Pronounce + Close/Resume
         val headerRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.TOP
         }
 
         val wordColumn = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        val wordTitle = TextView(activity).apply {
-            text = cleanedWord
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        val phoneticText = TextView(activity).apply {
-            text = buildSubHeader(cleanedWord, currentLemma, currentPhonetic, loading = true)
-            setTextColor(0xFF4FC3F7.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            setPadding(0, activity.dp(2f), 0, 0)
-        }
-        wordColumn.addView(wordTitle)
-        wordColumn.addView(phoneticText)
-
-        val speakBtn = pillButton(
-            context = activity,
-            label = "🔊 发音",
-            bgColor = 0xFF283142.toInt(),
-            textColor = 0xFF81D4FA.toInt(),
-        ).apply {
+            background = UiKit.clearRipple(activity.dp(12f), p.ripple)
+            setPadding(activity.dp(2f), 0, activity.dp(6f), activity.dp(2f))
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = activity.dp(10f)
+            }
             setOnClickListener {
                 DictionaryService.speakWord(activity, currentLemma, currentAudioUrl)
             }
         }
+
+        val wordTitleRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val wordTitle = TextView(activity).apply {
+            text = cleanedWord
+            setTextColor(p.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+        }
+        val speakPill = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            val sz = activity.dp(32f)
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                marginStart = activity.dp(10f)
+            }
+            background = roundedBg(p.accentSoft, sz / 2)
+            addView(
+                UiIcons.imageView(activity, UiIcons.Icon.VOLUME, p.accentText, 16f, 2f).apply {
+                    layoutParams = LinearLayout.LayoutParams(activity.dp(16f), activity.dp(16f))
+                },
+            )
+        }
+        wordTitleRow.addView(wordTitle)
+        wordTitleRow.addView(speakPill)
+
+        val phoneticText = TextView(activity).apply {
+            text = buildSubHeader(cleanedWord, currentLemma, currentPhonetic, loading = true)
+            setTextColor(p.textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(0, activity.dp(4f), 0, 0)
+        }
+        wordColumn.addView(wordTitleRow)
+        wordColumn.addView(phoneticText)
+
+        val closeBtn = UiKit.iconCircleButton(
+            context = activity,
+            icon = if (resumeOnDismiss) UiIcons.Icon.PLAY else UiIcons.Icon.CLOSE,
+            iconColor = if (resumeOnDismiss) p.accentText else p.textSecondary,
+            bgColor = p.bgElevated,
+            sizeDp = 38f,
+            iconSizeDp = 16.5f,
+            rippleColor = p.ripple,
+        ) {
+            dialog.dismiss()
+        }
+
         headerRow.addView(wordColumn)
-        headerRow.addView(speakBtn)
+        headerRow.addView(closeBtn)
         rootCard.addView(headerRow)
 
-        // Scrollable middle body
+        // Scrollable Body
         val scroll = ScrollView(activity).apply {
+            isVerticalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                topMargin = activity.dp(12f)
+                topMargin = activity.dp(13f)
             }
         }
         val bodyCol = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
         }
 
-        // Chinese Meaning Box
+        // Definition Block
         val meaningBox = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(0xFF232938.toInt(), activity.dp(14f))
-            setPadding(activity.dp(14f), activity.dp(11f), activity.dp(14f), activity.dp(11f))
+            background = roundedBg(p.bgElevated, activity.dp(14f), p.strokeSubtle, activity.dp(1f))
+            setPadding(activity.dp(14f), activity.dp(12f), activity.dp(14f), activity.dp(12f))
         }
         val meaningView = TextView(activity).apply {
             text = currentMeaning.ifBlank { "正在查询释义…" }
-            setTextColor(0xFFFFD54F.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(p.accentText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
             typeface = Typeface.DEFAULT_BOLD
+            setLineSpacing(0f, 1.2f)
         }
         val engDefsView = TextView(activity).apply {
             visibility = View.GONE
-            setTextColor(0xFFB0BEC5.toInt())
+            setTextColor(p.textSecondary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setLineSpacing(0f, 1.22f)
             setPadding(0, activity.dp(6f), 0, 0)
         }
         meaningBox.addView(meaningView)
         meaningBox.addView(engDefsView)
         bodyCol.addView(meaningBox)
 
-        // Context Sentence Box
+        lateinit var rebuildFooter: () -> Unit
+
+        fun applyLookupResult(res: DictionaryService.WordLookupResult, ctxTransView: TextView?) {
+            if (!dialog.isShowing || activity.isFinishing || activity.isDestroyed) return
+            currentLemma = res.lemma
+            if (res.phonetic.isNotBlank()) currentPhonetic = res.phonetic
+            if (res.audioUrl.isNotBlank()) currentAudioUrl = res.audioUrl
+            if (res.chineseMeaning.isNotBlank()) currentMeaning = res.chineseMeaning
+            if (res.contextTranslation.isNotBlank()) currentSentenceTrans = res.contextTranslation
+
+            // Check live repository state on UI thread so fast user clicks on "+ 加入生词本" aren't overwritten!
+            val liveSaved = PolyglotRuntime.vocab.findActive(currentLemma)
+                ?: PolyglotRuntime.vocab.findActive(cleanedWord)
+            if (liveSaved != null) {
+                currentLemma = liveSaved.word
+                isSaved = true
+                isMastered = liveSaved.mastered
+                // If user clicked "+ 加入生词本" before dictionary finished, enrich blank fields automatically
+                if ((liveSaved.phonetic.isBlank() && currentPhonetic.isNotBlank()) ||
+                    (liveSaved.meaning.isBlank() && currentMeaning.isNotBlank())
+                ) {
+                    PolyglotRuntime.vocab.upsert(
+                        word = currentLemma,
+                        phonetic = currentPhonetic,
+                        meaning = currentMeaning,
+                        contextSentence = contextSentence,
+                        contextTranslation = currentSentenceTrans,
+                    )
+                    CaptionHook.refreshAllVisibleRenderers(source = "word_enriched")
+                }
+            } else {
+                isSaved = false
+                isMastered = false
+            }
+
+            phoneticText.text = buildSubHeader(cleanedWord, currentLemma, currentPhonetic, loading = false)
+            meaningView.text = currentMeaning.ifBlank { "暂未获取到中文释义" }
+            if (res.englishDefinitions.isNotEmpty()) {
+                engDefsView.text = res.englishDefinitions.joinToString("\n")
+                engDefsView.visibility = View.VISIBLE
+            }
+            if (ctxTransView != null && currentSentenceTrans.isNotBlank()) {
+                ctxTransView.text = currentSentenceTrans
+                ctxTransView.visibility = View.VISIBLE
+            }
+            rebuildFooter()
+        }
+
+        // Context Sentence Blockquote
         if (contextSentence.isNotBlank()) {
-            val ctxBox = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                background = roundedBg(0xFF1F2430.toInt(), activity.dp(14f), strokeColor = 0x22FFFFFF, strokeWidth = activity.dp(1f))
-                setPadding(activity.dp(14f), activity.dp(10f), activity.dp(14f), activity.dp(10f))
+            val ctxOuter = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = roundedBg(p.bgSurface, activity.dp(14f), p.strokeSubtle, activity.dp(1f))
+                setPadding(activity.dp(12f), activity.dp(10f), activity.dp(13f), activity.dp(10f))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply { topMargin = activity.dp(10f) }
             }
-            val ctxLabel = TextView(activity).apply {
-                text = "当前台词原句"
-                setTextColor(0xFF78909C.toInt())
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            val quoteBar = View(activity).apply {
+                background = roundedBg(p.accent, activity.dp(2f))
+                layoutParams = LinearLayout.LayoutParams(activity.dp(3f), ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                    marginEnd = activity.dp(10f)
+                }
+            }
+            val ctxCol = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
             val ctxOrig = TextView(activity).apply {
                 text = highlightWordInSentence(contextSentence, cleanedWord)
-                setTextColor(0xFFECEFF1.toInt())
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                setPadding(0, activity.dp(3f), 0, 0)
+                setTextColor(p.textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.8f)
+                setLineSpacing(0f, 1.22f)
             }
             val ctxTrans = TextView(activity).apply {
                 text = currentSentenceTrans
                 visibility = if (currentSentenceTrans.isNotBlank()) View.VISIBLE else View.GONE
-                setTextColor(0xFF90A4AE.toInt())
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextColor(p.textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setLineSpacing(0f, 1.18f)
                 setPadding(0, activity.dp(4f), 0, 0)
             }
-            ctxBox.addView(ctxLabel)
-            ctxBox.addView(ctxOrig)
-            ctxBox.addView(ctxTrans)
-            bodyCol.addView(ctxBox)
+            ctxCol.addView(ctxOrig)
+            ctxCol.addView(ctxTrans)
+            ctxOuter.addView(quoteBar)
+            ctxOuter.addView(ctxCol)
+            bodyCol.addView(ctxOuter)
 
-            // AI Context Analysis button & result
+            // AI Context Grammar Analysis Chip & Output
             val aiResultView = TextView(activity).apply {
                 visibility = View.GONE
-                background = roundedBg(0xFF1B2838.toInt(), activity.dp(12f))
-                setPadding(activity.dp(12f), activity.dp(10f), activity.dp(12f), activity.dp(10f))
-                setTextColor(0xFFE1F5FE.toInt())
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                background = roundedBg(0xFF1C1A15.toInt(), activity.dp(13f), 0x30E5A93B, activity.dp(1f))
+                setPadding(activity.dp(13f), activity.dp(10f), activity.dp(13f), activity.dp(10f))
+                setTextColor(p.textBody)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f)
+                setLineSpacing(0f, 1.25f)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply { topMargin = activity.dp(8f) }
             }
 
-            val aiBtn = pillButton(
+            val aiBtn = UiKit.button(
                 context = activity,
-                label = "✨ 结合当前台词深度解析用法",
-                bgColor = 0xFF213145.toInt(),
-                textColor = 0xFF80DEEA.toInt(),
-            ).apply {
+                label = "AI 语境解析",
+                bgColor = p.bgElevated,
+                textColor = p.accentText,
+                icon = UiIcons.Icon.SPARKLES,
+                strokeColor = p.strokeSubtle,
+                compact = true,
+                rippleColor = p.ripple,
+            ) {
+                aiResultView.visibility = View.VISIBLE
+                aiResultView.text = "正在结合当前台词拆解用法…"
+                DictionaryService.explainInContextAsync(cleanedWord, contextSentence) { explanation ->
+                    if (!dialog.isShowing || activity.isFinishing || activity.isDestroyed) return@explainInContextAsync
+                    aiResultView.text = explanation
+                }
+            }.apply {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = activity.dp(10f) }
-                setOnClickListener {
-                    aiResultView.visibility = View.VISIBLE
-                    aiResultView.text = "正在结合当前台词分析语境…"
-                    DictionaryService.explainInContextAsync(cleanedWord, contextSentence) { explanation ->
-                        aiResultView.text = explanation
-                    }
-                }
+                ).apply { topMargin = activity.dp(9f) }
             }
             bodyCol.addView(aiBtn)
             bodyCol.addView(aiResultView)
 
-            // Update ctxTrans when lookup finishes
             DictionaryService.lookupWordAsync(
                 rawWord = cleanedWord,
                 contextSentence = contextSentence,
                 existingSentenceTranslation = existingTranslation,
             ) { res ->
-                currentLemma = res.lemma
-                currentPhonetic = res.phonetic
-                currentAudioUrl = res.audioUrl
-                if (res.chineseMeaning.isNotBlank()) currentMeaning = res.chineseMeaning
-                if (res.contextTranslation.isNotBlank()) currentSentenceTrans = res.contextTranslation
-                isSaved = res.inVocab
-                isMastered = res.mastered
-
-                phoneticText.text = buildSubHeader(cleanedWord, currentLemma, currentPhonetic, loading = false)
-                meaningView.text = currentMeaning.ifBlank { "暂未获取到中文释义" }
-                if (res.englishDefinitions.isNotEmpty()) {
-                    engDefsView.text = res.englishDefinitions.joinToString("\n")
-                    engDefsView.visibility = View.VISIBLE
-                }
-                if (currentSentenceTrans.isNotBlank()) {
-                    ctxTrans.text = currentSentenceTrans
-                    ctxTrans.visibility = View.VISIBLE
-                }
+                applyLookupResult(res, ctxTrans)
             }
         } else {
             DictionaryService.lookupWordAsync(rawWord = cleanedWord) { res ->
-                currentLemma = res.lemma
-                currentPhonetic = res.phonetic
-                currentAudioUrl = res.audioUrl
-                if (res.chineseMeaning.isNotBlank()) currentMeaning = res.chineseMeaning
-                isSaved = res.inVocab
-                isMastered = res.mastered
-
-                phoneticText.text = buildSubHeader(cleanedWord, currentLemma, currentPhonetic, loading = false)
-                meaningView.text = currentMeaning.ifBlank { "暂未获取到中文释义" }
-                if (res.englishDefinitions.isNotEmpty()) {
-                    engDefsView.text = res.englishDefinitions.joinToString("\n")
-                    engDefsView.visibility = View.VISIBLE
-                }
+                applyLookupResult(res, null)
             }
         }
 
         scroll.addView(bodyCol)
         rootCard.addView(scroll)
 
-        // Footer action buttons
+        // Clean Non-Overflowing Footer Action Row (silent inline state feedback, no noisy Toasts)
         val footerRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = activity.dp(16f) }
+            ).apply { topMargin = activity.dp(15f) }
         }
 
-        lateinit var saveBtn: TextView
-        lateinit var masterBtn: TextView
-
-        fun refreshActionButtons() {
+        rebuildFooter = {
+            footerRow.removeAllViews()
             if (!isSaved) {
-                saveBtn.text = "⭐ 加入生词本"
-                saveBtn.background = roundedBg(0xFFFFB300.toInt(), activity.dp(14f))
-                saveBtn.setTextColor(0xFF14171F.toInt())
-                masterBtn.visibility = View.GONE
-            } else {
-                saveBtn.text = "🗑 移出生词本"
-                saveBtn.background = roundedBg(0xFF37292E.toInt(), activity.dp(14f))
-                saveBtn.setTextColor(0xFFFF8A80.toInt())
-                masterBtn.visibility = View.VISIBLE
-                if (isMastered) {
-                    masterBtn.text = "🎓 已掌握 (点此恢复高亮)"
-                    masterBtn.background = roundedBg(0xFF1E3A2F.toInt(), activity.dp(14f))
-                    masterBtn.setTextColor(0xFF81C784.toInt())
-                } else {
-                    masterBtn.text = "✓ 标为已掌握"
-                    masterBtn.background = roundedBg(0xFF263244.toInt(), activity.dp(14f))
-                    masterBtn.setTextColor(0xFFB3E5FC.toInt())
-                }
-            }
-        }
-
-        saveBtn = pillButton(activity, "⭐ 加入生词本", 0xFFFFB300.toInt(), 0xFF14171F.toInt()).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            gravity = Gravity.CENTER
-            setOnClickListener {
-                if (!isSaved) {
+                val addBtn = UiKit.button(
+                    context = activity,
+                    label = "加入生词本",
+                    bgColor = p.accent,
+                    textColor = p.accentOnFill,
+                    icon = UiIcons.Icon.PLUS,
+                    rippleColor = p.ripple,
+                ) {
                     PolyglotRuntime.vocab.upsert(
                         word = currentLemma,
                         phonetic = currentPhonetic,
@@ -305,55 +363,59 @@ object WordCardDialog {
                     isSaved = true
                     isMastered = false
                     CaptionHook.refreshAllVisibleRenderers(source = "word_added")
-                    Toast.makeText(activity, "已加入生词本：$currentLemma", Toast.LENGTH_SHORT).show()
-                } else {
+                    rebuildFooter()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                footerRow.addView(addBtn)
+            } else {
+                val masterToggle = UiKit.button(
+                    context = activity,
+                    label = if (isMastered) "已掌握 · 恢复高亮" else "标为已掌握",
+                    bgColor = if (isMastered) p.successSoft else p.bgElevated,
+                    textColor = if (isMastered) p.success else p.accentText,
+                    icon = UiIcons.Icon.CHECK_CIRCLE,
+                    strokeColor = if (isMastered) 0x384ADE80 else p.strokeSubtle,
+                    rippleColor = p.ripple,
+                ) {
+                    isMastered = !isMastered
+                    PolyglotRuntime.vocab.upsert(
+                        word = currentLemma,
+                        phonetic = currentPhonetic,
+                        meaning = currentMeaning,
+                        contextSentence = contextSentence,
+                        contextTranslation = currentSentenceTrans,
+                        mastered = isMastered,
+                    )
+                    CaptionHook.refreshAllVisibleRenderers(source = "word_mastered")
+                    rebuildFooter()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = activity.dp(8f)
+                    }
+                }
+
+                val removeBtn = UiKit.button(
+                    context = activity,
+                    label = "移出",
+                    bgColor = p.dangerSoft,
+                    textColor = p.danger,
+                    icon = UiIcons.Icon.TRASH,
+                    rippleColor = p.ripple,
+                ) {
                     PolyglotRuntime.vocab.delete(currentLemma)
                     isSaved = false
                     isMastered = false
                     CaptionHook.refreshAllVisibleRenderers(source = "word_removed")
-                    Toast.makeText(activity, "已从生词本移除：$currentLemma", Toast.LENGTH_SHORT).show()
+                    rebuildFooter()
                 }
-                refreshActionButtons()
+
+                footerRow.addView(masterToggle)
+                footerRow.addView(removeBtn)
             }
         }
 
-        masterBtn = pillButton(activity, "✓ 标为已掌握", 0xFF263244.toInt(), 0xFFB3E5FC.toInt()).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { marginStart = activity.dp(8f) }
-            setOnClickListener {
-                isMastered = !isMastered
-                PolyglotRuntime.vocab.upsert(
-                    word = currentLemma,
-                    phonetic = currentPhonetic,
-                    meaning = currentMeaning,
-                    contextSentence = contextSentence,
-                    contextTranslation = currentSentenceTrans,
-                    mastered = isMastered,
-                )
-                CaptionHook.refreshAllVisibleRenderers(source = "word_mastered")
-                refreshActionButtons()
-            }
-        }
-
-        val closeBtn = pillButton(
-            context = activity,
-            label = if (resumeOnDismiss) "▶ 继续" else "关闭",
-            bgColor = 0xFF2B3242.toInt(),
-            textColor = Color.WHITE,
-        ).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { marginStart = activity.dp(8f) }
-            setOnClickListener { dialog.dismiss() }
-        }
-
-        refreshActionButtons()
-        footerRow.addView(saveBtn)
-        footerRow.addView(masterBtn)
-        footerRow.addView(closeBtn)
+        rebuildFooter()
         rootCard.addView(footerRow)
 
         dialog.setContentView(rootCard)
@@ -365,11 +427,12 @@ object WordCardDialog {
         }
 
         val dm = activity.resources.displayMetrics
-        val targetWidth = (dm.widthPixels * 0.92f).toInt().coerceAtMost(activity.dp(460f))
+        val targetWidth = (dm.widthPixels * 0.94f).toInt().coerceAtMost(activity.dp(470f))
         dialog.window?.setLayout(targetWidth, WindowManager.LayoutParams.WRAP_CONTENT)
         dialog.window?.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        dialog.window?.setDimAmount(0.55f)
         dialog.window?.attributes = dialog.window?.attributes?.apply {
-            y = activity.dp(24f)
+            y = activity.dp(16f)
         }
 
         activeDialog = dialog
@@ -381,19 +444,20 @@ object WordCardDialog {
             if (phonetic.isNotBlank()) append(phonetic)
             if (lemma != tapped && lemma.isNotBlank()) {
                 if (isNotEmpty()) append("  ·  ")
-                append("词根: ").append(lemma)
+                append("原型: ").append(lemma)
             }
             if (isEmpty()) {
-                append(if (loading) "正在获取音标与词典释义…" else "英文词汇")
+                append(if (loading) "正在获取音标与释义…" else "英文词汇")
             }
         }
 
     private fun highlightWordInSentence(sentence: String, word: String): CharSequence {
         val sb = SpannableStringBuilder(sentence)
+        val color = PolyglotRuntime.config.highlightColorInt()
         val regex = Regex("\\b${Regex.escape(word)}\\b", RegexOption.IGNORE_CASE)
         for (m in regex.findAll(sentence)) {
             sb.setSpan(
-                ForegroundColorSpan(0xFFFFD54F.toInt()),
+                ForegroundColorSpan(color),
                 m.range.first,
                 m.range.last + 1,
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
@@ -412,10 +476,10 @@ object WordCardDialog {
         TextView(context).apply {
             text = label
             setTextColor(textColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.DEFAULT_BOLD
-            background = roundedBg(bgColor, context.dp(14f))
-            setPadding(context.dp(14f), context.dp(9f), context.dp(14f), context.dp(9f))
+            background = UiKit.ripple(bgColor, context.dp(13f), rippleColor = UiKit.DARK.ripple)
+            setPadding(context.dp(13f), context.dp(8.5f), context.dp(13f), context.dp(8.5f))
         }
 
     internal fun roundedBg(

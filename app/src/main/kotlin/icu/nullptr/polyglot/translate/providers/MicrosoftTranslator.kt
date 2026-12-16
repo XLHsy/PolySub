@@ -14,26 +14,101 @@ import java.net.URLEncoder
 import java.util.Locale
 
 object MicrosoftTranslator : Translator {
-    const val EDGE_ENDPOINT = "https://edge.microsoft.com/translate/translatetext"
+    const val EDGE_AUTH_ENDPOINT = "https://edge.microsoft.com/translate/auth"
+    const val EDGE_API_ENDPOINT = "https://api-edge.cognitive.microsofttranslator.com/translate"
+    const val EDGE_LEGACY_ENDPOINT = "https://edge.microsoft.com/translate/translatetext"
     const val DEFAULT_AZURE_ENDPOINT = "https://api.cognitive.microsofttranslator.com/translate"
+
+    private const val EDGE_USER_AGENT =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
+
+    @Volatile
+    private var cachedEdgeToken: String = ""
+    @Volatile
+    private var cachedEdgeTokenExpiresAtMs: Long = 0L
 
     override fun translate(request: TranslationRequest): TranslationResult =
         try {
-            translateWithEdge(request)
-        } catch (edgeError: Exception) {
-            if (PolyglotRuntime.config.microsoftApiKey.isBlank()) {
-                throw IllegalStateException("Microsoft Edge translate failed", edgeError)
-            }
-
+            translateWithEdgeJwt(request)
+        } catch (jwtError: Exception) {
             try {
-                translateWithAzure(request)
-            } catch (azureError: Exception) {
-                azureError.addSuppressed(edgeError)
-                throw azureError
+                translateWithLegacyEdge(request)
+            } catch (legacyError: Exception) {
+                legacyError.addSuppressed(jwtError)
+                if (PolyglotRuntime.config.microsoftApiKey.isBlank()) {
+                    throw IllegalStateException("Microsoft Edge translate failed", legacyError)
+                }
+                try {
+                    translateWithAzure(request)
+                } catch (azureError: Exception) {
+                    azureError.addSuppressed(legacyError)
+                    throw azureError
+                }
             }
         }
 
-    private fun translateWithEdge(request: TranslationRequest): TranslationResult {
+    private fun translateWithEdgeJwt(request: TranslationRequest): TranslationResult {
+        val nonBlankTexts = request.texts.filter { it.isNotBlank() }
+        if (nonBlankTexts.isEmpty()) {
+            return TranslationResult(request.texts)
+        }
+
+        val token = fetchEdgeBearerToken(request.timeoutMs)
+        val sourceLanguage = microsoftLanguage(request.sourceLanguage)
+        val targetLanguage = microsoftLanguage(request.targetLanguage)
+        val query = buildString {
+            append("api-version=3.0")
+            if (sourceLanguage.isNotEmpty()) {
+                append("&from=").append(urlEncode(sourceLanguage))
+            }
+            append("&to=").append(urlEncode(targetLanguage))
+        }
+
+        val connection = URL("$EDGE_API_ENDPOINT?$query").openConnection() as HttpURLConnection
+        connection.requestMethod = "POST"
+        connection.doOutput = true
+        connection.connectTimeout = request.timeoutMs
+        connection.readTimeout = request.timeoutMs
+        connection.setRequestProperty("Accept", "application/json")
+        connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+        connection.setRequestProperty("Authorization", "Bearer $token")
+        connection.setRequestProperty("User-Agent", EDGE_USER_AGENT)
+
+        connection.outputStream.use { stream ->
+            stream.write(buildAzureRequestBody(nonBlankTexts).toByteArray(Charsets.UTF_8))
+        }
+
+        val translations = connection.use {
+            if (it.responseCode == HttpURLConnection.HTTP_UNAUTHORIZED) {
+                cachedEdgeToken = ""
+                cachedEdgeTokenExpiresAtMs = 0L
+            }
+            parseTranslations(it.readBodyOrThrow("Microsoft Edge API translate"))
+        }
+        return mergeTranslations(request.texts, translations, "Microsoft Edge API translate")
+    }
+
+    @Synchronized
+    private fun fetchEdgeBearerToken(timeoutMs: Int): String {
+        val now = System.currentTimeMillis()
+        if (cachedEdgeToken.isNotBlank() && now < cachedEdgeTokenExpiresAtMs) {
+            return cachedEdgeToken
+        }
+        val conn = URL(EDGE_AUTH_ENDPOINT).openConnection() as HttpURLConnection
+        conn.requestMethod = "GET"
+        conn.connectTimeout = timeoutMs.coerceAtMost(6_000)
+        conn.readTimeout = timeoutMs.coerceAtMost(6_000)
+        conn.setRequestProperty("User-Agent", EDGE_USER_AGENT)
+        val token = conn.use {
+            it.readBodyOrThrow("Microsoft Edge auth").trim()
+        }
+        check(token.isNotBlank()) { "Microsoft Edge auth returned empty token" }
+        cachedEdgeToken = token
+        cachedEdgeTokenExpiresAtMs = now + 7 * 60_000L
+        return token
+    }
+
+    private fun translateWithLegacyEdge(request: TranslationRequest): TranslationResult {
         val nonBlankTexts = request.texts.filter { it.isNotBlank() }
         if (nonBlankTexts.isEmpty()) {
             return TranslationResult(request.texts)
@@ -44,22 +119,23 @@ object MicrosoftTranslator : Translator {
             append("&to=").append(urlEncode(microsoftLanguage(request.targetLanguage)))
             append("&isEnterpriseClient=false")
         }
-        val connection = URL("$EDGE_ENDPOINT?$query").openConnection() as HttpURLConnection
+        val connection = URL("$EDGE_LEGACY_ENDPOINT?$query").openConnection() as HttpURLConnection
         connection.requestMethod = "POST"
         connection.doOutput = true
         connection.connectTimeout = request.timeoutMs
         connection.readTimeout = request.timeoutMs
         connection.setRequestProperty("Accept", "application/json")
         connection.setRequestProperty("Content-Type", "application/json")
+        connection.setRequestProperty("User-Agent", EDGE_USER_AGENT)
 
         connection.outputStream.use { stream ->
             stream.write(buildEdgeRequestBody(nonBlankTexts).toByteArray(Charsets.UTF_8))
         }
 
         val translations = connection.use {
-            parseTranslations(it.readBodyOrThrow("Microsoft Edge translate"))
+            parseTranslations(it.readBodyOrThrow("Microsoft Edge legacy translate"))
         }
-        return mergeTranslations(request.texts, translations, "Microsoft Edge translate")
+        return mergeTranslations(request.texts, translations, "Microsoft Edge legacy translate")
     }
 
     private fun translateWithAzure(request: TranslationRequest): TranslationResult {

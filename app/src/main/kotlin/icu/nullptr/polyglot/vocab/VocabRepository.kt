@@ -225,21 +225,25 @@ class VocabRepository(
                 continue
             }
 
-            if (preferIncomingFieldsWhenBlankOnly && !local.deleted && !normalizedItem.deleted) {
-                // Used when importing a user wordpack: resurrect or enrich without overwriting richer local fields
+            if (preferIncomingFieldsWhenBlankOnly && !normalizedItem.deleted) {
+                // Used when explicitly importing a user wordpack: resurrect if deleted, and enrich blank fields
+                // without overwriting richer user-edited local definitions!
+                val now = System.currentTimeMillis()
+                val wasDeleted = local.deleted
                 val merged = local.copy(
-                    phonetic = local.phonetic.ifBlank { normalizedItem.phonetic },
-                    meaning = normalizedItem.meaning.ifBlank { local.meaning },
+                    phonetic = if (wasDeleted) normalizedItem.phonetic.ifBlank { local.phonetic } else local.phonetic.ifBlank { normalizedItem.phonetic },
+                    meaning = if (wasDeleted) normalizedItem.meaning.ifBlank { local.meaning } else local.meaning.ifBlank { normalizedItem.meaning },
                     contextSentence = local.contextSentence.ifBlank { normalizedItem.contextSentence },
                     contextTranslation = local.contextTranslation.ifBlank { normalizedItem.contextTranslation },
-                    tags = mergeTags(local.tags, normalizedItem.tags),
+                    tags = if (wasDeleted) normalizedItem.tags.ifBlank { local.tags } else mergeTags(local.tags, normalizedItem.tags),
+                    mastered = if (wasDeleted) normalizedItem.mastered else local.mastered,
                     encounters = maxOf(local.encounters, normalizedItem.encounters),
-                    updatedAt = maxOf(local.updatedAt, normalizedItem.updatedAt),
+                    updatedAt = if (wasDeleted) maxOf(now, normalizedItem.updatedAt) else maxOf(local.updatedAt, normalizedItem.updatedAt),
                     deleted = false,
                 )
                 if (merged != local) {
                     entries[key] = merged
-                    updated++
+                    if (wasDeleted) added++ else updated++
                     mutatedKeys += key
                 }
                 continue
@@ -284,7 +288,9 @@ class VocabRepository(
 
     fun parseEntriesJson(json: String): List<VocabEntry> =
         runCatching {
-            gson.fromJson<List<VocabEntry>>(json, listType).orEmpty()
+            gson.fromJson<List<VocabEntry?>>(json, listType)
+                .orEmpty()
+                .mapNotNull { sanitizeEntry(it) }
         }.getOrDefault(emptyList())
 
     private fun onEntriesMutated(keys: List<String>) {
@@ -440,14 +446,38 @@ class VocabRepository(
         if (!storeFile.exists()) return
         runCatching {
             val json = storeFile.readText(Charsets.UTF_8)
-            val loaded = gson.fromJson<List<VocabEntry>>(json, listType).orEmpty()
-            for (entry in loaded) {
+            val loaded = gson.fromJson<List<VocabEntry?>>(json, listType).orEmpty()
+            for (rawEntry in loaded) {
+                val entry = sanitizeEntry(rawEntry) ?: continue
                 val key = entry.normalizedKey()
                 if (key.isNotEmpty()) {
                     entries[key] = entry.copy(word = key)
                 }
             }
         }
+    }
+
+    /**
+     * Guards against Gson bypassing Kotlin constructor defaults when fields are absent/null in JSON.
+     */
+    @Suppress("USELESS_ELVIS")
+    private fun sanitizeEntry(raw: VocabEntry?): VocabEntry? {
+        if (raw == null) return null
+        val safeWord = (raw.word as String?)?.trim().orEmpty()
+        if (safeWord.isEmpty()) return null
+        return VocabEntry(
+            word = safeWord,
+            phonetic = (raw.phonetic as String?).orEmpty(),
+            meaning = (raw.meaning as String?).orEmpty(),
+            contextSentence = (raw.contextSentence as String?).orEmpty(),
+            contextTranslation = (raw.contextTranslation as String?).orEmpty(),
+            tags = (raw.tags as String?).orEmpty(),
+            mastered = raw.mastered,
+            encounters = raw.encounters.coerceAtLeast(0),
+            addedAt = if (raw.addedAt > 0L) raw.addedAt else System.currentTimeMillis(),
+            updatedAt = if (raw.updatedAt > 0L) raw.updatedAt else System.currentTimeMillis(),
+            deleted = raw.deleted,
+        )
     }
 
     private fun saveToDiskAsync() {

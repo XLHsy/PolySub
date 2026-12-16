@@ -1,5 +1,8 @@
 package icu.nullptr.polyglot.sync
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import com.google.gson.GsonBuilder
@@ -22,11 +25,19 @@ object CloudSyncManager {
         PULL_MERGE,
     }
 
+    enum class SafPickerAction {
+        NONE,
+        CREATE_FOR_WRITE,
+        OPEN_FOR_READ,
+    }
+
     data class SyncOutcome(
         val success: Boolean,
         val message: String,
+        val needsSafPicker: SafPickerAction = SafPickerAction.NONE,
     )
 
+    const val SAF_DEFAULT_FILENAME = "polyglot_learner_backup.json"
     private const val GIST_FILENAME = "polyglot_yt_sync.json"
     private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "PolyglotYT-CloudSync").apply { isDaemon = true }
@@ -41,6 +52,7 @@ object CloudSyncManager {
         executor.execute {
             val outcome = runCatching {
                 when (PolyglotRuntime.config.syncProvider) {
+                    ConfigManager.SYNC_GDRIVE_SAF -> syncWithSafDocument(mode)
                     ConfigManager.SYNC_GIST -> syncWithGitHubGist(mode)
                     else -> syncWithWebDav(mode)
                 }
@@ -48,6 +60,76 @@ object CloudSyncManager {
                 SyncOutcome(false, "同步失败：${e.message ?: e.javaClass.simpleName}")
             }
 
+            recordAndDispatchOutcome(outcome, onComplete)
+        }
+    }
+
+    fun completeSafCreateAndWriteAsync(
+        context: Context,
+        uri: Uri,
+        displayName: String,
+        onComplete: (SyncOutcome) -> Unit,
+    ) {
+        executor.execute {
+            val outcome = runCatching {
+                tryPersistSafPermissions(context, uri)
+                val cleanName = displayName.ifBlank { SAF_DEFAULT_FILENAME }
+                PolyglotRuntime.config.safBackupUri = uri.toString()
+                PolyglotRuntime.config.safBackupName = cleanName
+                writeSafText(context, uri, buildSyncPayloadJson())
+                val total = PolyglotRuntime.vocab.activeCount()
+                SyncOutcome(true, "已备份至云盘文件：$cleanName（共 $total 词）")
+            }.getOrElse { e ->
+                SyncOutcome(false, "写入备份文件失败：${e.message ?: e.javaClass.simpleName}")
+            }
+            recordAndDispatchOutcome(outcome, onComplete)
+        }
+    }
+
+    fun completeSafOpenAndMergeAsync(
+        context: Context,
+        uri: Uri,
+        displayName: String,
+        alsoTryWriteBack: Boolean,
+        onComplete: (SyncOutcome) -> Unit,
+    ) {
+        executor.execute {
+            val outcome = runCatching {
+                tryPersistSafPermissions(context, uri)
+                val cleanName = displayName.ifBlank { SAF_DEFAULT_FILENAME }
+                PolyglotRuntime.config.safBackupUri = uri.toString()
+                PolyglotRuntime.config.safBackupName = cleanName
+
+                val remote = readSafText(context, uri)
+                require(remote.isNotBlank()) { "所选备份文件为空" }
+                val (added, updated) = applyRemotePayload(remote)
+                val total = PolyglotRuntime.vocab.activeCount()
+
+                if (alsoTryWriteBack) {
+                    val wroteBack = runCatching {
+                        writeSafText(context, uri, buildSyncPayloadJson())
+                        true
+                    }.getOrDefault(false)
+                    if (wroteBack) {
+                        SyncOutcome(true, "云盘双向同步完成（新增 $added，更新 $updated，共 $total 词）")
+                    } else {
+                        SyncOutcome(
+                            true,
+                            "已合并云盘数据（新增 $added，更新 $updated，共 $total 词）；如需回写请点击「新建并备份」",
+                        )
+                    }
+                } else {
+                    SyncOutcome(true, "已从 $cleanName 恢复合并（新增 $added，更新 $updated，共 $total 词）")
+                }
+            }.getOrElse { e ->
+                SyncOutcome(false, "读取备份文件失败：${e.message ?: e.javaClass.simpleName}")
+            }
+            recordAndDispatchOutcome(outcome, onComplete)
+        }
+    }
+
+    private fun recordAndDispatchOutcome(outcome: SyncOutcome, onComplete: (SyncOutcome) -> Unit) {
+        if (outcome.needsSafPicker == SafPickerAction.NONE) {
             if (outcome.success) {
                 val now = System.currentTimeMillis()
                 val timeStr = SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(now))
@@ -57,8 +139,103 @@ object CloudSyncManager {
                 PolyglotRuntime.config.lastSyncSummary = outcome.message
             }
             PolyglotRuntime.notifyListeners()
-            mainHandler.post { onComplete(outcome) }
         }
+        mainHandler.post { onComplete(outcome) }
+    }
+
+    private fun syncWithSafDocument(mode: SyncMode): SyncOutcome {
+        val ctx = PolyglotRuntime.appContext
+        val uriStr = PolyglotRuntime.config.safBackupUri.trim()
+        val fileName = PolyglotRuntime.config.safBackupName.ifBlank { SAF_DEFAULT_FILENAME }
+
+        if (uriStr.isBlank()) {
+            return when (mode) {
+                SyncMode.PULL_MERGE -> SyncOutcome(
+                    false,
+                    "请在系统面板选择 Google 云端硬盘里的备份文件",
+                    SafPickerAction.OPEN_FOR_READ,
+                )
+                else -> SyncOutcome(
+                    false,
+                    "请在系统面板选择保存位置（侧栏可选 Google 云端硬盘）",
+                    SafPickerAction.CREATE_FOR_WRITE,
+                )
+            }
+        }
+
+        val uri = Uri.parse(uriStr)
+        var added = 0
+        var updated = 0
+
+        if (mode != SyncMode.PUSH_OVERWRITE) {
+            val readResult = runCatching { readSafText(ctx, uri) }
+            if (readResult.isFailure) {
+                return SyncOutcome(
+                    false,
+                    "无法访问已绑定的云盘文件，请重新选择备份文件",
+                    SafPickerAction.OPEN_FOR_READ,
+                )
+            }
+            val remote = readResult.getOrNull().orEmpty()
+            if (remote.isNotBlank()) {
+                val res = applyRemotePayload(remote)
+                added = res.first
+                updated = res.second
+            } else if (mode == SyncMode.PULL_MERGE) {
+                return SyncOutcome(false, "所选云盘文件为空：$fileName")
+            }
+        }
+
+        if (mode != SyncMode.PULL_MERGE) {
+            val writeResult = runCatching { writeSafText(ctx, uri, buildSyncPayloadJson()) }
+            if (writeResult.isFailure) {
+                // Google Drive's DocumentsProvider on Android occasionally disallows silent in-place overwrite
+                // on older persisted URIs; seamlessly fall back to Android's CREATE_DOCUMENT picker so the
+                // already-merged backup saves to Google Drive in one tap.
+                val mergePrefix = if (mode == SyncMode.BIDIRECTIONAL_MERGE && (added > 0 || updated > 0)) {
+                    "已合并云盘数据（新增 $added，更新 $updated），"
+                } else {
+                    ""
+                }
+                return SyncOutcome(
+                    false,
+                    "${mergePrefix}请在系统面板保存到 Google 云端硬盘",
+                    SafPickerAction.CREATE_FOR_WRITE,
+                )
+            }
+        }
+
+        val total = PolyglotRuntime.vocab.activeCount()
+        return when (mode) {
+            SyncMode.BIDIRECTIONAL_MERGE ->
+                SyncOutcome(true, "云盘双向同步完成（新增 $added，更新 $updated，共 $total 词）")
+            SyncMode.PUSH_OVERWRITE ->
+                SyncOutcome(true, "已保存至 $fileName（共 $total 词）")
+            SyncMode.PULL_MERGE ->
+                SyncOutcome(true, "已从 $fileName 恢复合并（新增 $added，更新 $updated，共 $total 词）")
+        }
+    }
+
+    private fun tryPersistSafPermissions(context: Context, uri: Uri) {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
+            .onFailure {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+    }
+
+    private fun readSafText(context: Context, uri: Uri): String =
+        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            ?: throw IllegalStateException("无法打开云盘文件流")
+
+    private fun writeSafText(context: Context, uri: Uri, content: String) {
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        val out = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+            ?: context.contentResolver.openOutputStream(uri, "w")
+            ?: throw IllegalStateException("该云盘文件暂不支持静默覆写")
+        out.use { it.write(bytes) }
     }
 
     private fun buildSyncPayloadJson(): String {
@@ -235,7 +412,7 @@ object CloudSyncManager {
             readTimeout = 20_000
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "PolyglotYT-Android")
+            setRequestProperty("User-Agent", "PolyglotYT-Learner-Android")
         }
         return try {
             if (conn.responseCode !in 200..299) {
@@ -254,7 +431,7 @@ object CloudSyncManager {
 
     private fun createSecretGist(token: String, content: String): String {
         val bodyObj = JsonObject().apply {
-            addProperty("description", "PolyglotYT Vocabulary & Learning Settings Sync")
+            addProperty("description", "PolyglotYT Learner Vocabulary & Learning Settings Sync")
             addProperty("public", false)
             add(
                 "files",
@@ -274,7 +451,7 @@ object CloudSyncManager {
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("User-Agent", "PolyglotYT-Android")
+            setRequestProperty("User-Agent", "PolyglotYT-Learner-Android")
         }
         return try {
             conn.outputStream.use { it.write(bodyObj.toString().toByteArray(Charsets.UTF_8)) }
@@ -310,7 +487,7 @@ object CloudSyncManager {
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("User-Agent", "PolyglotYT-Android")
+            setRequestProperty("User-Agent", "PolyglotYT-Learner-Android")
         }
         try {
             conn.outputStream.use { it.write(bodyObj.toString().toByteArray(Charsets.UTF_8)) }

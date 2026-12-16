@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_description">YouTube 沉浸式双语字幕翻译插件</string>
+    <string name="app_description">YouTube 原生双语字幕、个人生词本高亮与沉浸式精听学习模块</string>
 
     <string name="enabled">已启用</string>
     <string name="disabled">已关闭</string>
     <string name="selected">已选择</string>
     <string name="not_set">未设置</string>
     <plurals name="hook_failed">
-        <item quantity="other">PolyglotYT: %d 个 hook 安装失败。请检查日志以获取详细信息。</item>
+        <item quantity="other">PolyglotYT Learner: %d 个 hook 安装失败。请检查日志以获取详细信息。</item>
     </plurals>
 
     <string name="enable_module">启用模块</string>

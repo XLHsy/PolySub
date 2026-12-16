@@ -22,21 +22,59 @@ object OpenAICompatibleTranslator : Translator {
             },
         )
 
+    fun chatCompletion(
+        systemPrompt: String,
+        userPrompt: String,
+        timeoutMs: Int = 20_000,
+        temperature: Double = 0.3,
+    ): String {
+        val apiKey = PolyglotRuntime.config.openAiApiKey
+        require(apiKey.isNotBlank()) { "OpenAI-compatible API key is not configured" }
+        return executeChatRequest(
+            apiKey = apiKey,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            timeoutMs = timeoutMs,
+            temperature = temperature,
+        )
+    }
+
     private fun translateOne(text: String, request: TranslationRequest): String {
         val apiKey = PolyglotRuntime.config.openAiApiKey
         require(apiKey.isNotBlank()) { "OpenAI-compatible API key is not configured" }
 
+        val systemPrompt = PolyglotRuntime.config.openAiSystemPrompt
+        val userPrompt = PolyglotRuntime.config.openAiUserPrompt
+            .replace("{{to}}", request.targetLanguage)
+            .replace("{{origin}}", text)
+
+        return executeChatRequest(
+            apiKey = apiKey,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            timeoutMs = request.timeoutMs,
+            temperature = 0.2,
+        )
+    }
+
+    private fun executeChatRequest(
+        apiKey: String,
+        systemPrompt: String,
+        userPrompt: String,
+        timeoutMs: Int,
+        temperature: Double,
+    ): String {
         val connection = URL(PolyglotRuntime.config.openAiEndpoint.ifBlank { DEFAULT_ENDPOINT })
             .openConnection() as HttpURLConnection
         connection.requestMethod = "POST"
         connection.doOutput = true
-        connection.connectTimeout = request.timeoutMs
-        connection.readTimeout = request.timeoutMs
+        connection.connectTimeout = timeoutMs
+        connection.readTimeout = timeoutMs
         connection.setRequestProperty("Accept", "application/json")
         connection.setRequestProperty("Content-Type", "application/json")
         connection.setRequestProperty("Authorization", "Bearer $apiKey")
 
-        val body = buildRequestBody(text, request)
+        val body = buildChatBody(systemPrompt, userPrompt, temperature)
         connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
 
         return connection.use {
@@ -45,12 +83,7 @@ object OpenAICompatibleTranslator : Translator {
         }
     }
 
-    private fun buildRequestBody(text: String, request: TranslationRequest): String {
-        val systemPrompt = PolyglotRuntime.config.openAiSystemPrompt
-        val userPrompt = PolyglotRuntime.config.openAiUserPrompt
-            .replace("{{to}}", request.targetLanguage)
-            .replace("{{origin}}", text)
-
+    private fun buildChatBody(systemPrompt: String, userPrompt: String, temperature: Double): String {
         val messages = JsonArray().apply {
             add(
                 JsonObject().apply {
@@ -68,7 +101,7 @@ object OpenAICompatibleTranslator : Translator {
 
         return JsonObject().apply {
             addProperty("model", PolyglotRuntime.config.openAiModel.ifBlank { DEFAULT_MODEL })
-            addProperty("temperature", 1.0)
+            addProperty("temperature", temperature)
             add("messages", messages)
         }.toString()
     }

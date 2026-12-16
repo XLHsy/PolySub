@@ -1,6 +1,7 @@
 package icu.nullptr.polyglot.youtube
 
 import android.app.Activity
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.os.SystemClock
 import android.text.Editable
@@ -17,7 +18,10 @@ import icu.nullptr.polyglot.captions.MaskedTranslationSpan
 import icu.nullptr.polyglot.captions.OriginalSentenceSpan
 import icu.nullptr.polyglot.core.PolyglotRuntime
 import icu.nullptr.polyglot.util.hook
+import icu.nullptr.polyglot.util.hookAfter
+import icu.nullptr.polyglot.util.hookBefore
 import icu.nullptr.polyglot.util.logD
+import icu.nullptr.polyglot.youtube.ui.TranscriptDialog
 import icu.nullptr.polyglot.youtube.ui.WordCardDialog
 import org.luckypray.dexkit.DexKitBridge
 import java.lang.reflect.Field
@@ -32,7 +36,7 @@ object CaptionTouchHook : BaseHook {
     override val totalHooks = 1
 
     private data class FieldCache(
-        val editableField: Field?,
+        val editableFields: List<Field>,
         val layoutFields: List<Field>,
     )
 
@@ -50,9 +54,45 @@ object CaptionTouchHook : BaseHook {
 
     private val fieldCacheByClass = ConcurrentHashMap<Class<*>, FieldCache>()
     private var pendingTap: PendingTap? = null
+    private var activeInjectedControl: View? = null
+    private var controlDownRawX = 0f
+    private var controlDownRawY = 0f
     private var lastSyncCheckMs = 0L
 
     override fun install(dexkit: DexKitBridge): Int {
+        runCatching {
+            val resumeMethod = Activity::class.java.getDeclaredMethod("onResume").apply { isAccessible = true }
+            hookAfter(resumeMethod) { _, _ ->
+                PolyglotRuntime.syncHostWithProviderAsync()
+            }
+        }
+
+        runCatching {
+            val pipMethod = Activity::class.java.getDeclaredMethod(
+                "onPictureInPictureModeChanged",
+                java.lang.Boolean.TYPE,
+                Configuration::class.java,
+            ).apply { isAccessible = true }
+            hookAfter(pipMethod) { chain, _ ->
+                val inPip = chain.getArg(0) as? Boolean ?: false
+                if (inPip) {
+                    pendingTap = null
+                    activeInjectedControl = null
+                    WordCardDialog.dismissActive()
+                    TranscriptDialog.dismissAll()
+                }
+                PlayerControlsHook.onHostPictureInPictureChanged(inPip)
+            }
+        }
+
+        runCatching {
+            val destroyMethod = Activity::class.java.getDeclaredMethod("onDestroy").apply { isAccessible = true }
+            hookBefore(destroyMethod) { _ ->
+                WordCardDialog.dismissActive()
+                TranscriptDialog.dismissAll()
+            }
+        }
+
         val dispatchMethod = Activity::class.java.getDeclaredMethod(
             "dispatchTouchEvent",
             MotionEvent::class.java,
@@ -68,6 +108,56 @@ object CaptionTouchHook : BaseHook {
                 PolyglotRuntime.syncHostWithProviderAsync()
             }
 
+            val decorView = activity.window?.decorView
+
+            // Priority 1: Route touches on our injected player controls (Floating LR capsule & Translate button)
+            // directly so YouTube's double-tap-seek / hold-for-2x / scrubbar / tap-to-hide gestures never steal them!
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    activeInjectedControl = null
+                    val hitControl = PlayerControlsHook.findTouchableControlAt(decorView, event.rawX, event.rawY)
+                    if (hitControl != null &&
+                        (decorView !is ViewGroup || !isOccludedByOverlay(decorView, hitControl, event.rawX, event.rawY, IntArray(2), ignorePolyglotTagView = hitControl))
+                    ) {
+                        activeInjectedControl = hitControl
+                        controlDownRawX = event.rawX
+                        controlDownRawY = event.rawY
+                        dispatchLocalizedTouch(hitControl, event, clampInside = true)
+                        pendingTap = null
+                        return@hook true
+                    }
+                }
+
+                MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_POINTER_DOWN,
+                MotionEvent.ACTION_POINTER_UP -> {
+                    val ctrl = activeInjectedControl
+                    if (ctrl != null) {
+                        if (!ctrl.isAttachedToWindow) {
+                            activeInjectedControl = null
+                        } else {
+                            dispatchLocalizedTouch(ctrl, event, clampInside = false)
+                            return@hook true
+                        }
+                    }
+                }
+
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL -> {
+                    val ctrl = activeInjectedControl
+                    if (ctrl != null) {
+                        activeInjectedControl = null
+                        if (ctrl.isAttachedToWindow) {
+                            val slop = ViewConfiguration.get(activity).scaledTouchSlop
+                            val isTapRelease = event.actionMasked == MotionEvent.ACTION_UP &&
+                                hypot(event.rawX - controlDownRawX, event.rawY - controlDownRawY) <= slop * 1.4f
+                            dispatchLocalizedTouch(ctrl, event, clampInside = isTapRelease)
+                            return@hook true
+                        }
+                    }
+                }
+            }
+
             if (!PolyglotRuntime.config.enabled) {
                 pendingTap = null
                 return@hook chain.proceed()
@@ -75,7 +165,6 @@ object CaptionTouchHook : BaseHook {
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    val decorView = activity.window?.decorView
                     val target = hitTestCaptions(decorView, event.rawX, event.rawY)
                     pendingTap = if (target != null) {
                         PendingTap(event.rawX, event.rawY, event.eventTime, target)
@@ -88,7 +177,7 @@ object CaptionTouchHook : BaseHook {
                     val pending = pendingTap
                     if (pending != null) {
                         val slop = ViewConfiguration.get(activity).scaledTouchSlop
-                        if (hypot(event.rawX - pending.downX, event.rawY - pending.downY) > slop * 1.4f) {
+                        if (hypot(event.rawX - pending.downX, event.rawY - pending.downY) > slop * 1.8f) {
                             pendingTap = null
                         }
                     }
@@ -101,7 +190,7 @@ object CaptionTouchHook : BaseHook {
                         val slop = ViewConfiguration.get(activity).scaledTouchSlop
                         val dt = event.eventTime - pending.downTimeMs
                         val dist = hypot(event.rawX - pending.downX, event.rawY - pending.downY)
-                        if (dt in 1..380L && dist <= slop * 1.5f) {
+                        if (dt in 0..550L && dist <= slop * 1.8f) {
                             val cancelEvent = MotionEvent.obtain(event).apply {
                                 action = MotionEvent.ACTION_CANCEL
                             }
@@ -124,6 +213,22 @@ object CaptionTouchHook : BaseHook {
 
         logD(name, "Hooked Activity.dispatchTouchEvent for interactive caption word tap")
         return 1
+    }
+
+    private fun dispatchLocalizedTouch(target: View, event: MotionEvent, clampInside: Boolean): Boolean {
+        val loc = IntArray(2)
+        target.getLocationOnScreen(loc)
+        var lx = event.rawX - loc[0]
+        var ly = event.rawY - loc[1]
+        if (clampInside && target.width > 2 && target.height > 2) {
+            lx = lx.coerceIn(1f, (target.width - 1).toFloat())
+            ly = ly.coerceIn(1f, (target.height - 1).toFloat())
+        }
+        val localEv = MotionEvent.obtain(event)
+        localEv.setLocation(lx, ly)
+        val handled = runCatching { target.dispatchTouchEvent(localEv) }.getOrDefault(false)
+        localEv.recycle()
+        return handled
     }
 
     private fun handleCaptionTap(activity: Activity, target: TapTarget) {
@@ -178,15 +283,20 @@ object CaptionTouchHook : BaseHook {
             }
 
             val cache = fieldsFor(view.javaClass)
-            val editable = cache.editableField?.let { f ->
-                runCatching { f.get(view) as? Editable }.getOrNull()
-            } ?: continue
-            if (editable.isEmpty()) continue
+            val editables = cache.editableFields.mapNotNull { f ->
+                runCatching { f.get(view) as? Editable }.getOrNull()?.takeIf { it.isNotEmpty() }
+            }
+            val editable = editables.firstOrNull { ed ->
+                ed.getSpans(0, ed.length, OriginalSentenceSpan::class.java).isNotEmpty() ||
+                    ed.getSpans(0, ed.length, MaskedTranslationSpan::class.java).isNotEmpty()
+            } ?: editables.firstOrNull() ?: continue
 
-            val layout = cache.layoutFields.firstNotNullOfOrNull { f ->
-                runCatching { f.get(view) as? StaticLayout }.getOrNull()
-            } ?: continue
-            if (layout.lineCount <= 0) continue
+            val layouts = cache.layoutFields.mapNotNull { f ->
+                runCatching { f.get(view) as? StaticLayout }.getOrNull()?.takeIf { it.lineCount > 0 }
+            }
+            val layout = layouts.firstOrNull { it.text.length == editable.length }
+                ?: layouts.firstOrNull()
+                ?: continue
 
             // StaticLayout with ALIGN_CENTER already positions glyphs via getLineLeft..getLineRight within layout.width
             val contentWidth = (view.width - view.paddingLeft - view.paddingRight).coerceAtLeast(1)
@@ -223,6 +333,7 @@ object CaptionTouchHook : BaseHook {
         rawX: Float,
         rawY: Float,
         tmpLoc: IntArray,
+        ignorePolyglotTagView: View? = null,
     ): Boolean {
         val ancestors = Collections.newSetFromMap(IdentityHashMap<View, Boolean>())
         var cur: View? = captionView
@@ -252,7 +363,7 @@ object CaptionTouchHook : BaseHook {
                 if (!drawnAbove) continue
                 if (!sibling.containsScreenPoint(rawX, rawY, tmpLoc)) continue
 
-                if (subtreeHasBlockingOverlayAt(sibling, rawX, rawY, tmpLoc, depth = 0)) {
+                if (subtreeHasBlockingOverlayAt(sibling, rawX, rawY, tmpLoc, depth = 0, ignoreView = ignorePolyglotTagView)) {
                     return true
                 }
             }
@@ -269,7 +380,9 @@ object CaptionTouchHook : BaseHook {
         rawY: Float,
         tmpLoc: IntArray,
         depth: Int,
+        ignoreView: View? = null,
     ): Boolean {
+        if (view === ignoreView) return false
         if (depth > 8 || !view.isShown || view.alpha <= 0.05f) return false
         if (!view.containsScreenPoint(rawX, rawY, tmpLoc)) return false
 
@@ -304,7 +417,7 @@ object CaptionTouchHook : BaseHook {
 
         if (view is ViewGroup) {
             for (i in view.childCount - 1 downTo 0) {
-                if (subtreeHasBlockingOverlayAt(view.getChildAt(i), rawX, rawY, tmpLoc, depth + 1)) {
+                if (subtreeHasBlockingOverlayAt(view.getChildAt(i), rawX, rawY, tmpLoc, depth + 1, ignoreView = ignoreView)) {
                     return true
                 }
             }
@@ -391,15 +504,15 @@ object CaptionTouchHook : BaseHook {
 
     private fun fieldsFor(clazz: Class<*>): FieldCache =
         fieldCacheByClass.getOrPut(clazz) {
-            var editableField: Field? = null
+            val editableFields = ArrayList<Field>()
             val layoutFields = ArrayList<Field>()
             var cur: Class<*>? = clazz
             while (cur != null && cur != View::class.java) {
                 for (f in cur.declaredFields) {
                     if (Modifier.isStatic(f.modifiers)) continue
-                    if (editableField == null && Editable::class.java.isAssignableFrom(f.type)) {
+                    if (Editable::class.java.isAssignableFrom(f.type)) {
                         f.isAccessible = true
-                        editableField = f
+                        editableFields += f
                     } else if (StaticLayout::class.java.isAssignableFrom(f.type)) {
                         f.isAccessible = true
                         layoutFields += f
@@ -407,6 +520,6 @@ object CaptionTouchHook : BaseHook {
                 }
                 cur = cur.superclass
             }
-            FieldCache(editableField = editableField, layoutFields = layoutFields)
+            FieldCache(editableFields = editableFields, layoutFields = layoutFields)
         }
 }

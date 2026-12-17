@@ -1,6 +1,10 @@
 package icu.nullptr.polyglot.youtube
 
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -9,8 +13,10 @@ import android.text.Spannable
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.util.SparseArray
+import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
+import java.util.Collections
 import icu.nullptr.polyglot.captions.BilingualFormatter
 import icu.nullptr.polyglot.captions.CaptionCue
 import icu.nullptr.polyglot.captions.CaptionLanguageState
@@ -52,11 +58,18 @@ object CaptionHook : BaseHook {
     private val session = CaptionSession()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val rendererStates = WeakHashMap<Any, RendererState>()
+    private val knownRendererViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private val pendingAsrRunnables = WeakHashMap<Any, Runnable>()
     private val lastAsrDispatchMs = WeakHashMap<Any, Long>()
     private val editableFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
     private val listFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
     private val drawGuardedClasses = ConcurrentHashMap.newKeySet<Class<*>>()
+    private val customBgOverrideClasses = ConcurrentHashMap.newKeySet<Class<*>>()
+    private val originalRendererBgColors = WeakHashMap<View, Int>()
+    private val originalRendererBgDrawables = WeakHashMap<View, Drawable?>()
+    private val appliedRendererBgArgb = WeakHashMap<View, Int>()
+    private val originalWindowBgDrawables = WeakHashMap<View, Drawable?>()
+    private val applyingCustomBg = ThreadLocal.withInitial { false }
     private val rendererSequence = AtomicLong(0L)
     private val applyingTranslatedText = ThreadLocal.withInitial { false }
     private val renderDiagnosticCount = AtomicLong(0L)
@@ -182,13 +195,29 @@ object CaptionHook : BaseHook {
 
     fun activeRendererViews(): List<View> =
         synchronized(rendererStates) {
-            rendererStates.keys.filterIsInstance<View>().filter { view ->
-                view.isAttachedToWindow && view.isShown && view.width > 0 && view.height > 0
+            val ordered = LinkedHashSet<View>()
+            for (k in rendererStates.keys) {
+                val view = k as? View ?: continue
+                if (view.isAttachedToWindow && view.isShown && view.width > 0 && view.height > 0) {
+                    ordered += view
+                }
             }
+            for (view in knownRendererViews) {
+                if (view.isAttachedToWindow && view.isShown && view.width > 0 && view.height > 0) {
+                    ordered += view
+                }
+            }
+            ordered.toList()
         }
 
     fun refreshAllVisibleRenderers(source: String = "manual") {
         mainHandler.post {
+            val visibleViews = activeRendererViews()
+            for (view in visibleViews) {
+                applySubtitleBackgroundStyle(view)
+                view.invalidate()
+            }
+
             val snapshot = synchronized(rendererStates) {
                 rendererStates.entries
                     .filter { (renderer, _) ->
@@ -310,6 +339,7 @@ object CaptionHook : BaseHook {
 
                 val formatted = formatCaption(normalizedOriginal, forYouTubeOverlay = true)
                 rememberRendererState(thisObject, method, normalizedOriginal, formatted)
+                (thisObject as? View)?.let { applySubtitleBackgroundStyle(it) }
 
                 val hasRichSpans = formatted is Spanned &&
                     formatted.getSpans(0, formatted.length, Any::class.java).isNotEmpty()
@@ -448,6 +478,52 @@ object CaptionHook : BaseHook {
      */
     private fun installDrawSpanGuardianIfNeeded(rendererClass: Class<*>) {
         if (!drawGuardedClasses.add(rendererClass)) return
+
+        // Hook renderer's own setBackgroundColor(int) if it overrides View.setBackgroundColor
+        // (YouTube's SubtitleLineView `aucd` uses setBackgroundColor(int) to paint line-fitted backgrounds).
+        var bgCur: Class<*>? = rendererClass
+        var bgMethod: Method? = null
+        while (bgCur != null && bgCur != View::class.java) {
+            bgMethod = runCatching {
+                bgCur.getDeclaredMethod("setBackgroundColor", Integer.TYPE).apply { isAccessible = true }
+            }.getOrNull()
+            if (bgMethod != null) break
+            bgCur = bgCur.superclass
+        }
+        if (bgMethod != null) {
+            customBgOverrideClasses.add(rendererClass)
+            runCatching {
+                hook(bgMethod) { chain ->
+                    val view = chain.thisObject as? View ?: return@hook chain.proceed()
+                    val incomingColor = chain.getArg(0) as? Int ?: return@hook chain.proceed()
+                    if (applyingCustomBg.get() == true) {
+                        return@hook chain.proceed()
+                    }
+                    synchronized(rendererStates) {
+                        originalRendererBgColors[view] = incomingColor
+                    }
+                    val cfg = PolyglotRuntime.config
+                    if (cfg.enabled && cfg.hasCustomSubtitleBg()) {
+                        val customArgb = cfg.subtitleBgArgb()
+                        if (customArgb != null) {
+                            synchronized(rendererStates) {
+                                appliedRendererBgArgb[view] = customArgb
+                            }
+                            return@hook chain.proceed(arrayOf(customArgb))
+                        }
+                    }
+                    synchronized(rendererStates) {
+                        appliedRendererBgArgb.remove(view)
+                    }
+                    chain.proceed()
+                }
+                logD(name, "Installed subtitle background guardian on ${bgMethod.shortName()}")
+            }.onFailure { e ->
+                customBgOverrideClasses.remove(rendererClass)
+                logW(name, "Unable to hook setBackgroundColor on ${rendererClass.name}", e)
+            }
+        }
+
         var cur: Class<*>? = rendererClass
         var onDrawMethod: Method? = null
         while (cur != null && cur != View::class.java) {
@@ -461,16 +537,113 @@ object CaptionHook : BaseHook {
 
         runCatching {
             hookBefore(onDrawMethod) { chain ->
-                if (!PolyglotRuntime.config.enabled) return@hookBefore
-                val view = chain.thisObject ?: return@hookBefore
+                val view = chain.thisObject as? View
+                if (view != null && view.isAttachedToWindow && view.parent != null) {
+                    synchronized(rendererStates) {
+                        knownRendererViews.add(view)
+                    }
+                }
+                if (!PolyglotRuntime.config.enabled) {
+                    if (view != null) applySubtitleBackgroundStyle(view)
+                    return@hookBefore
+                }
+                val renderer = chain.thisObject ?: return@hookBefore
+                if (view != null) {
+                    applySubtitleBackgroundStyle(view)
+                }
                 val formatted = synchronized(rendererStates) {
-                    rendererStates[view]?.lastFormatted
+                    rendererStates[renderer]?.lastFormatted
                 } ?: return@hookBefore
-                enforceSpansOnRenderer(view, formatted)
+                enforceSpansOnRenderer(renderer, formatted)
             }
             logD(name, "Installed draw-time span guardian on ${onDrawMethod.shortName()}")
         }.onFailure { e ->
             logW(name, "Unable to install draw-time span guardian on ${rendererClass.name}", e)
+        }
+    }
+
+    private fun applySubtitleBackgroundStyle(view: View) {
+        if (view.parent == null) return
+        val cfg = PolyglotRuntime.config
+        val customArgb = if (cfg.enabled && cfg.hasCustomSubtitleBg()) cfg.subtitleBgArgb() else null
+        val overridesBgMethod = customBgOverrideClasses.contains(view.javaClass)
+
+        if (customArgb != null) {
+            val prevApplied = synchronized(rendererStates) { appliedRendererBgArgb[view] }
+            if (prevApplied != customArgb) {
+                synchronized(rendererStates) {
+                    if (!originalRendererBgDrawables.containsKey(view)) {
+                        originalRendererBgDrawables[view] = view.background
+                    }
+                    appliedRendererBgArgb[view] = customArgb
+                }
+                if (overridesBgMethod) {
+                    runCatching {
+                        applyingCustomBg.set(true)
+                        view.setBackgroundColor(customArgb)
+                    }.also {
+                        applyingCustomBg.set(false)
+                    }
+                } else {
+                    if (Color.alpha(customArgb) == 0) {
+                        view.background = null
+                    } else {
+                        val radius = TypedValue.applyDimension(
+                            TypedValue.COMPLEX_UNIT_DIP,
+                            6f,
+                            view.resources.displayMetrics,
+                        )
+                        view.background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = radius
+                            setColor(customArgb)
+                        }
+                    }
+                }
+            }
+
+            // Ensure parent SubtitleWindowView doesn't draw a duplicate opaque black box behind our custom line bg
+            val parentView = view.parent as? View
+            if (parentView != null && parentView.javaClass.name == SUBTITLE_WINDOW_VIEW_CLASS) {
+                val pBg = parentView.background
+                if (pBg != null && (pBg !is ColorDrawable || pBg.color != Color.TRANSPARENT)) {
+                    synchronized(rendererStates) {
+                        if (!originalWindowBgDrawables.containsKey(parentView)) {
+                            originalWindowBgDrawables[parentView] = pBg
+                        }
+                    }
+                    parentView.background = null
+                }
+            }
+        } else {
+            val hadCustom = synchronized(rendererStates) { appliedRendererBgArgb.remove(view) != null }
+            if (hadCustom) {
+                if (overridesBgMethod) {
+                    val origColor = synchronized(rendererStates) { originalRendererBgColors[view] }
+                    if (origColor != null) {
+                        runCatching {
+                            applyingCustomBg.set(true)
+                            view.setBackgroundColor(origColor)
+                        }.also {
+                            applyingCustomBg.set(false)
+                        }
+                    }
+                } else {
+                    val hasOrig = synchronized(rendererStates) { originalRendererBgDrawables.containsKey(view) }
+                    if (hasOrig) {
+                        val origDrawable = synchronized(rendererStates) { originalRendererBgDrawables.remove(view) }
+                        view.background = origDrawable
+                    }
+                }
+            }
+            val parentView = view.parent as? View
+            if (parentView != null && parentView.javaClass.name == SUBTITLE_WINDOW_VIEW_CLASS) {
+                val hasOrigParent = synchronized(rendererStates) { originalWindowBgDrawables.containsKey(parentView) }
+                if (hasOrigParent) {
+                    val origParentBg = synchronized(rendererStates) { originalWindowBgDrawables.remove(parentView) }
+                    parentView.background = origParentBg
+                }
+            }
         }
     }
 
@@ -924,6 +1097,9 @@ object CaptionHook : BaseHook {
         if (normalizedText.isEmpty()) return
 
         synchronized(rendererStates) {
+            if (renderer is View && renderer.parent != null) {
+                knownRendererViews.add(renderer)
+            }
             rendererStates[renderer] = RendererState(
                 method = method,
                 normalizedText = normalizedText,

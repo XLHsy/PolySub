@@ -2,7 +2,9 @@ package icu.nullptr.polyglot.youtube
 
 import android.app.Activity
 import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.ColorDrawable
 import android.os.SystemClock
 import android.text.Editable
 import android.text.Spanned
@@ -12,8 +14,10 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.ListView
 import android.widget.ScrollView
+import android.widget.TextView
 import icu.nullptr.polyglot.captions.MaskedTranslationSpan
 import icu.nullptr.polyglot.captions.OriginalSentenceSpan
 import icu.nullptr.polyglot.core.PolyglotRuntime
@@ -177,7 +181,7 @@ object CaptionTouchHook : BaseHook {
                     val pending = pendingTap
                     if (pending != null) {
                         val slop = ViewConfiguration.get(activity).scaledTouchSlop
-                        if (hypot(event.rawX - pending.downX, event.rawY - pending.downY) > slop * 1.8f) {
+                        if (hypot(event.rawX - pending.downX, event.rawY - pending.downY) > slop * 2.0f) {
                             pendingTap = null
                         }
                     }
@@ -190,7 +194,7 @@ object CaptionTouchHook : BaseHook {
                         val slop = ViewConfiguration.get(activity).scaledTouchSlop
                         val dt = event.eventTime - pending.downTimeMs
                         val dist = hypot(event.rawX - pending.downX, event.rawY - pending.downY)
-                        if (dt in 0..550L && dist <= slop * 1.8f) {
+                        if (dt in 0..650L && dist <= slop * 2.0f) {
                             val cancelEvent = MotionEvent.obtain(event).apply {
                                 action = MotionEvent.ACTION_CANCEL
                             }
@@ -258,28 +262,46 @@ object CaptionTouchHook : BaseHook {
     }
 
     private fun hitTestCaptions(decorView: View?, rawX: Float, rawY: Float): TapTarget? {
-        val views = CaptionHook.activeRendererViews()
-        if (views.isEmpty()) return null
+        val loc = IntArray(2)
+        val trackedViews = CaptionHook.activeRendererViews()
+        val candidateViews = LinkedHashSet<View>(trackedViews.size + 4).apply {
+            addAll(trackedViews)
+            if (decorView is ViewGroup) {
+                collectSubtitleRenderersAtPoint(decorView, rawX, rawY, loc, this, depth = 0)
+            }
+        }
+        if (candidateViews.isEmpty()) return null
 
         val screenWidth = decorView?.width ?: 0
-        val loc = IntArray(2)
-        for (view in views) {
-            // Skip tiny miniplayer subtitles at bottom corner
-            val parentWidth = (view.parent as? View)?.width ?: view.width
-            if (screenWidth > 0 && parentWidth < screenWidth * 0.55f && view.width < screenWidth * 0.45f) {
+        for (view in candidateViews) {
+            if (!view.isAttachedToWindow || !view.isShown || view.width <= 0 || view.height <= 0) {
+                continue
+            }
+            if (decorView != null && view.rootView !== decorView) {
+                continue
+            }
+
+            // Only skip tiny miniplayer subtitles at bottom corner (check outer player overlay container,
+            // NEVER SubtitleWindowView.width which wraps short phrases like "Thank you."!)
+            if (isInsideMiniPlayer(view, screenWidth)) {
                 continue
             }
 
             view.getLocationOnScreen(loc)
             val vx = rawX - loc[0]
             val vy = rawY - loc[1]
-            if (vx < -4f || vy < -4f || vx > view.width + 4f || vy > view.height + 4f) {
+            val hitPad = dpApprox(view, 12).toFloat()
+            if (vx < -hitPad || vy < -hitPad || vx > view.width + hitPad || vy > view.height + hitPad) {
                 continue
             }
 
-            // Check if any overlay panel (comments, description, bottom sheet, floating LR bar) covers this point
-            if (decorView is ViewGroup && isOccludedByOverlay(decorView, view, rawX, rawY, loc)) {
-                continue
+            // Check if any real overlay panel (comments, description, bottom sheet, floating LR bar) covers this point
+            if (decorView is ViewGroup) {
+                val blocker = findBlockingOverlay(decorView, view, rawX, rawY, loc)
+                if (blocker != null) {
+                    logD(name, "Caption tap occluded by ${blocker.javaClass.name} (${blocker.width}x${blocker.height}, alpha=${blocker.alpha})")
+                    continue
+                }
             }
 
             val cache = fieldsFor(view.javaClass)
@@ -306,27 +328,131 @@ object CaptionTouchHook : BaseHook {
             val lx = vx - view.paddingLeft - dxOffset
             val ly = (vy - view.paddingTop - dyOffset).toInt()
 
-            if (ly < layout.getLineTop(0) - 10 || ly > layout.getLineBottom(layout.lineCount - 1) + 10) {
-                continue
-            }
-            val line = layout.getLineForVertical(ly.coerceIn(0, (layout.height - 1).coerceAtLeast(0)))
-            val lineLeft = layout.getLineLeft(line)
-            val lineRight = layout.getLineRight(line)
-            if (lx < lineLeft - 14f || lx > lineRight + 14f) {
+            val linePadY = dpApprox(view, 12)
+            val linePadX = dpApprox(view, 14).toFloat()
+            if (ly < layout.getLineTop(0) - linePadY || ly > layout.getLineBottom(layout.lineCount - 1) + linePadY) {
                 continue
             }
 
-            val offset = layout.getOffsetForHorizontal(line, lx.coerceIn(lineLeft, lineRight))
-            return resolveTapTargetAtOffset(editable, offset) ?: continue
+            val clampedLy = ly.coerceIn(0, (layout.height - 1).coerceAtLeast(0))
+            val primaryLine = layout.getLineForVertical(clampedLy)
+
+            // Try the exact touched line first
+            val primaryLeft = layout.getLineLeft(primaryLine)
+            val primaryRight = layout.getLineRight(primaryLine)
+            if (lx >= primaryLeft - linePadX && lx <= primaryRight + linePadX) {
+                val offset = layout.getOffsetForHorizontal(primaryLine, lx.coerceIn(primaryLeft, primaryRight))
+                resolveTapTargetAtOffset(editable, offset)?.let { return it }
+            }
+
+            // Gentle vertical snap: if the user's thumb landed slightly low on the Chinese translation line
+            // or between lines in bilingual captions, snap to the nearest English line within 26dp.
+            val snapRadiusPx = dpApprox(view, 26)
+            val nearbyLines = (0 until layout.lineCount)
+                .filter { it != primaryLine }
+                .map { lineIdx ->
+                    val top = layout.getLineTop(lineIdx)
+                    val bottom = layout.getLineBottom(lineIdx)
+                    val vDist = when {
+                        ly < top -> top - ly
+                        ly > bottom -> ly - bottom
+                        else -> 0
+                    }
+                    lineIdx to vDist
+                }
+                .filter { (_, vDist) -> vDist <= snapRadiusPx }
+                .sortedBy { (_, vDist) -> vDist }
+
+            for ((lineIdx, _) in nearbyLines) {
+                val left = layout.getLineLeft(lineIdx)
+                val right = layout.getLineRight(lineIdx)
+                if (lx < left - linePadX * 1.5f || lx > right + linePadX * 1.5f) continue
+                val offset = layout.getOffsetForHorizontal(lineIdx, lx.coerceIn(left, right))
+                val target = resolveTapTargetAtOffset(editable, offset)
+                if (target is TapTarget.EnglishWord) {
+                    return target
+                }
+            }
+
+            logD(name, "Caption hit view (${view.width}x${view.height}) at ($vx,$vy) line=$primaryLine/${layout.lineCount} but no word resolved")
         }
         return null
     }
 
     /**
-     * Walks the ancestor chain from [decorRoot] to [captionView] and checks whether any sibling
-     * subtree drawn ABOVE [captionView]'s branch at ([rawX], [rawY]) is an active UI overlay
-     * (e.g. YouTube Comments/Description engagement sheet, BottomSheet menu, or our Floating LR bar).
+     * Checks whether [captionView] belongs to a tiny corner miniplayer rather than the active
+     * portrait/landscape video player. We inspect outer overlay ancestors above `SubtitleWindowView`,
+     * never `SubtitleWindowView` itself (which wraps tightly around short subtitle text).
      */
+    private fun isInsideMiniPlayer(captionView: View, screenWidth: Int): Boolean {
+        if (screenWidth <= 0) return false
+        var cur: View? = captionView.parent as? View
+        // Skip SubtitleWindowView itself (wrap_content around text)
+        if (cur != null && cur.javaClass.name.contains("SubtitleWindowView")) {
+            cur = cur.parent as? View
+        }
+        val minPlayerHeight = dpApprox(captionView, 145)
+        var steps = 0
+        while (cur != null && steps < 4) {
+            if (cur.width > 0 && cur.height > 0) {
+                if (cur.width >= screenWidth * 0.65f || cur.height >= minPlayerHeight) {
+                    return false
+                }
+                // Explicitly tiny container that isn't simply a wrap_content text wrapper
+                if (cur.width < screenWidth * 0.55f && cur.height < minPlayerHeight && cur.height > dpApprox(captionView, 32)) {
+                    return true
+                }
+            }
+            cur = cur.parent as? View
+            steps++
+        }
+        return false
+    }
+
+    /**
+     * Fallback finder: walks only the branches of [root] containing ([rawX], [rawY]) to locate
+     * visible child renderer views inside `SubtitleWindowView` even right after video switch.
+     */
+    private fun collectSubtitleRenderersAtPoint(
+        group: ViewGroup,
+        rawX: Float,
+        rawY: Float,
+        tmpLoc: IntArray,
+        out: MutableSet<View>,
+        depth: Int,
+    ) {
+        if (depth > 14 || !group.isShown || group.alpha <= 0.05f) return
+        val clsName = group.javaClass.name
+        if (clsName.endsWith(".SubtitleWindowView") || clsName == "com.google.android.libraries.youtube.player.subtitles.ui.SubtitleWindowView") {
+            val pad = dpApprox(group, 14)
+            group.getLocationOnScreen(tmpLoc)
+            if (rawX >= tmpLoc[0] - pad && rawX <= tmpLoc[0] + group.width + pad &&
+                rawY >= tmpLoc[1] - pad && rawY <= tmpLoc[1] + group.height + pad
+            ) {
+                for (i in 0 until group.childCount) {
+                    val child = group.getChildAt(i)
+                    if (child.isShown && child.width > 0 && child.height > 0) {
+                        out.add(child)
+                    }
+                }
+            }
+            return
+        }
+
+        for (i in 0 until group.childCount) {
+            val child = group.getChildAt(i)
+            if (child !is ViewGroup || !child.isShown || child.alpha <= 0.05f) continue
+            if (child.width <= 0 || child.height <= 0) continue
+            child.getLocationOnScreen(tmpLoc)
+            val pad = dpApprox(child, 14)
+            if (rawX >= tmpLoc[0] - pad && rawX <= tmpLoc[0] + child.width + pad &&
+                rawY >= tmpLoc[1] - pad && rawY <= tmpLoc[1] + child.height + pad
+            ) {
+                collectSubtitleRenderersAtPoint(child, rawX, rawY, tmpLoc, out, depth + 1)
+            }
+        }
+    }
+
     private fun isOccludedByOverlay(
         decorRoot: ViewGroup,
         captionView: View,
@@ -334,7 +460,21 @@ object CaptionTouchHook : BaseHook {
         rawY: Float,
         tmpLoc: IntArray,
         ignorePolyglotTagView: View? = null,
-    ): Boolean {
+    ): Boolean = findBlockingOverlay(decorRoot, captionView, rawX, rawY, tmpLoc, ignorePolyglotTagView) != null
+
+    /**
+     * Walks the ancestor chain from [decorRoot] to [captionView] and checks whether any sibling
+     * subtree drawn ABOVE [captionView]'s branch at ([rawX], [rawY]) is an active UI overlay
+     * (e.g. YouTube Comments/Description engagement sheet, BottomSheet menu, or our Floating LR bar).
+     */
+    private fun findBlockingOverlay(
+        decorRoot: ViewGroup,
+        captionView: View,
+        rawX: Float,
+        rawY: Float,
+        tmpLoc: IntArray,
+        ignorePolyglotTagView: View? = null,
+    ): View? {
         val ancestors = Collections.newSetFromMap(IdentityHashMap<View, Boolean>())
         var cur: View? = captionView
         while (cur != null) {
@@ -342,13 +482,13 @@ object CaptionTouchHook : BaseHook {
             if (cur === decorRoot) break
             cur = cur.parent as? View
         }
-        if (decorRoot !in ancestors) return false
+        if (decorRoot !in ancestors) return null
 
         var group: ViewGroup = decorRoot
         while (true) {
             val captionBranchIndex = (0 until group.childCount).firstOrNull { idx ->
                 group.getChildAt(idx) in ancestors
-            } ?: return false
+            } ?: return null
 
             val captionBranch = group.getChildAt(captionBranchIndex)
             val captionZ = captionBranch.z
@@ -356,73 +496,110 @@ object CaptionTouchHook : BaseHook {
             for (i in 0 until group.childCount) {
                 if (i == captionBranchIndex) continue
                 val sibling = group.getChildAt(i)
-                if (!sibling.isShown || sibling.alpha <= 0.05f || sibling.width <= 0 || sibling.height <= 0) {
+                if (!sibling.isShown || sibling.alpha < 0.35f || sibling.width <= 0 || sibling.height <= 0) {
                     continue
                 }
                 val drawnAbove = sibling.z > captionZ || (sibling.z == captionZ && i > captionBranchIndex)
                 if (!drawnAbove) continue
                 if (!sibling.containsScreenPoint(rawX, rawY, tmpLoc)) continue
 
-                if (subtreeHasBlockingOverlayAt(sibling, rawX, rawY, tmpLoc, depth = 0, ignoreView = ignorePolyglotTagView)) {
-                    return true
+                val blocker = findBlockingOverlayInSubtree(
+                    view = sibling,
+                    rawX = rawX,
+                    rawY = rawY,
+                    tmpLoc = tmpLoc,
+                    depth = 0,
+                    ignoreView = ignorePolyglotTagView,
+                )
+                if (blocker != null) {
+                    return blocker
                 }
             }
 
             if (captionBranch === captionView || captionBranch !is ViewGroup) break
             group = captionBranch
         }
-        return false
+        return null
     }
 
-    private fun subtreeHasBlockingOverlayAt(
+    private fun findBlockingOverlayInSubtree(
         view: View,
         rawX: Float,
         rawY: Float,
         tmpLoc: IntArray,
         depth: Int,
         ignoreView: View? = null,
-    ): Boolean {
-        if (view === ignoreView) return false
-        if (depth > 8 || !view.isShown || view.alpha <= 0.05f) return false
-        if (!view.containsScreenPoint(rawX, rawY, tmpLoc)) return false
+    ): View? {
+        if (view === ignoreView) return null
+        if (depth > 8 || !view.isShown || view.alpha < 0.35f) return null
+        if (!view.containsScreenPoint(rawX, rawY, tmpLoc)) return null
 
         val tagStr = view.tag as? String
         if (tagStr != null && tagStr.startsWith("icu.nullptr.polyglot.")) {
-            return true
+            return view
         }
 
         val clsName = view.javaClass.name
-        // Scrollable panels, engagement panels, bottom sheets, text inputs, or recycler lists covering the player
+        // Scrollable panels, engagement panels, bottom sheets, text inputs, or large active lists covering the player
         if (view is ScrollView || view is ListView || view is EditText ||
-            clsName.contains("RecyclerView") ||
             clsName.contains("BottomSheet", ignoreCase = true) ||
             clsName.contains("EngagementPanel", ignoreCase = true)
         ) {
-            return true
+            return view
+        }
+        if (clsName.contains("RecyclerView") && view.height >= dpApprox(view, 120) && view.alpha >= 0.5f) {
+            return view
         }
 
-        // Opaque background sheet covering this screen point (e.g. comments header / modal card)
+        // Truly opaque background sheet covering this screen point (e.g. comments header / modal card),
+        // explicitly excluding semi-transparent player scrim gradients.
+        val bg = view.background
         @Suppress("DEPRECATION")
-        val hasOpaqueBg = view.background != null &&
-            view.background.alpha >= 220 &&
-            runCatching { view.background.opacity == PixelFormat.OPAQUE }.getOrDefault(false)
+        val hasOpaqueBg = when {
+            bg == null -> false
+            bg is ColorDrawable -> Color.alpha(bg.color) >= 220
+            else -> bg.alpha >= 220 && runCatching { bg.opacity == PixelFormat.OPAQUE }.getOrDefault(false)
+        }
         if (hasOpaqueBg && (view.isClickable || view is ViewGroup)) {
-            return true
+            return view
         }
 
-        // Directly clickable small button/control (e.g. visible player pause/play/scrub button at exact tap point)
-        if (view.isClickable && view !is ViewGroup && view.width < dpApprox(view, 180) && view.height < dpApprox(view, 120)) {
-            return true
+        // Directly clickable visible small button/control (e.g. active pause/play/skip icon at exact tap point).
+        // Ignore invisible/transparent touch catcher views that have no visual content.
+        if (view.isClickable &&
+            view !is ViewGroup &&
+            view.alpha >= 0.45f &&
+            view.width < dpApprox(view, 160) &&
+            view.height < dpApprox(view, 100) &&
+            hasVisibleControlContent(view)
+        ) {
+            return view
         }
 
         if (view is ViewGroup) {
             for (i in view.childCount - 1 downTo 0) {
-                if (subtreeHasBlockingOverlayAt(view.getChildAt(i), rawX, rawY, tmpLoc, depth + 1, ignoreView = ignoreView)) {
-                    return true
-                }
+                val found = findBlockingOverlayInSubtree(
+                    view = view.getChildAt(i),
+                    rawX = rawX,
+                    rawY = rawY,
+                    tmpLoc = tmpLoc,
+                    depth = depth + 1,
+                    ignoreView = ignoreView,
+                )
+                if (found != null) return found
             }
         }
-        return false
+        return null
+    }
+
+    private fun hasVisibleControlContent(view: View): Boolean {
+        if (view is ImageView && view.drawable != null) return true
+        if (view is TextView && !view.text.isNullOrBlank()) return true
+        val bg = view.background ?: return false
+        return when (bg) {
+            is ColorDrawable -> Color.alpha(bg.color) >= 60
+            else -> bg.alpha >= 60
+        }
     }
 
     private fun View.containsScreenPoint(rawX: Float, rawY: Float, loc: IntArray): Boolean {
@@ -463,13 +640,21 @@ object CaptionTouchHook : BaseHook {
         }
 
         if (!text[probe].isEnglishWordChar()) {
-            if (probe > 0 && text[probe - 1].isEnglishWordChar()) {
-                probe -= 1
-            } else if (probe + 1 < text.length && text[probe + 1].isEnglishWordChar()) {
-                probe += 1
-            } else {
-                return null
+            var found = -1
+            for (delta in 1..4) {
+                val leftIdx = probe - delta
+                if (leftIdx >= 0 && text[leftIdx] != '\n' && text[leftIdx].isEnglishWordChar()) {
+                    found = leftIdx
+                    break
+                }
+                val rightIdx = probe + delta
+                if (rightIdx < text.length && text[rightIdx] != '\n' && text[rightIdx].isEnglishWordChar()) {
+                    found = rightIdx
+                    break
+                }
             }
+            if (found < 0) return null
+            probe = found
         }
 
         var start = probe

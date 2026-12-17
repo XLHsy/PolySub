@@ -63,14 +63,10 @@ object BilingualFormatter {
     }
 
     /**
-     * Picks a harmonious, high-legibility translation line color that contrasts cleanly with
-     * both pure-white English text and the user's chosen vocabulary highlight color.
+     * Picks the translation line color (user override or harmonious auto pairing with highlight color).
      */
-    fun translationLineColor(highlightColorKey: String = PolyglotRuntime.config.highlightColor): Int =
-        when (highlightColorKey) {
-            ConfigManager.COLOR_CYAN, ConfigManager.COLOR_GREEN -> TRANSLATION_WARM_CREAM
-            else -> TRANSLATION_COOL_ICE
-        }
+    fun translationLineColor(config: ConfigManager = PolyglotRuntime.config): Int =
+        config.translationColorInt()
 
     fun format(
         original: CharSequence?,
@@ -88,7 +84,7 @@ object BilingualFormatter {
         val translatedText = CaptionCue.normalize(translated.orEmpty())
         val hasDistinctTranslation = translatedText.isNotBlank() &&
             !translatedText.equals(normalizedOriginal, ignoreCase = true)
-        val transColor = translationLineColor(config.highlightColor)
+        val transColor = translationLineColor(config)
 
         // 1. Classic pure bilingual translation mode (no vocabulary matching, clean two-tone lines)
         if (learningMode == ConfigManager.LEARNING_CLASSIC_TRANSLATE) {

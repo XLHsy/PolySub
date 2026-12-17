@@ -20,8 +20,8 @@ android {
 
     defaultConfig {
         applicationId = "io.github.xlhsy.polyglotlearner"
-        versionCode = 10
-        versionName = "1.0.0"
+        versionCode = 11
+        versionName = "1.0.1"
         minSdk = 28
         targetSdk = 37
         compileSdk = 37

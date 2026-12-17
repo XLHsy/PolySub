@@ -51,6 +51,9 @@ class ConfigManager(
     // Language Reactor & Vocabulary Learning settings
     var learningMode: String by Pref("learning_mode", LEARNING_BILINGUAL_HIGHLIGHT)
     var highlightColor: String by Pref("highlight_color", COLOR_GOLD)
+    var translationColor: String by Pref("translation_color", TRANS_COLOR_AUTO)
+    var subtitleBgColor: String by Pref("subtitle_bg_color", BG_DEFAULT)
+    var subtitleBgOpacity: Int by Pref("subtitle_bg_opacity", 75)
     var inlineGlossEnabled: Boolean by Pref("inline_gloss_enabled", false)
     var tapLookupEnabled: Boolean by Pref("tap_lookup_enabled", true)
     var autoPauseOnLookup: Boolean by Pref("auto_pause_on_lookup", true)
@@ -166,6 +169,9 @@ class ConfigManager(
             addProperty("openai_user_prompt", openAiUserPrompt)
             addProperty("learning_mode", learningMode)
             addProperty("highlight_color", highlightColor)
+            addProperty("translation_color", translationColor)
+            addProperty("subtitle_bg_color", subtitleBgColor)
+            addProperty("subtitle_bg_opacity", subtitleBgOpacity)
             addProperty("inline_gloss_enabled", inlineGlossEnabled)
             addProperty("tap_lookup_enabled", tapLookupEnabled)
             addProperty("auto_pause_on_lookup", autoPauseOnLookup)
@@ -208,6 +214,9 @@ class ConfigManager(
             obj.get("openai_user_prompt")?.takeIf { !it.isJsonNull }?.let { openAiUserPrompt = it.asString }
             obj.get("learning_mode")?.takeIf { !it.isJsonNull }?.let { learningMode = it.asString }
             obj.get("highlight_color")?.takeIf { !it.isJsonNull }?.let { highlightColor = it.asString }
+            obj.get("translation_color")?.takeIf { !it.isJsonNull }?.let { translationColor = it.asString }
+            obj.get("subtitle_bg_color")?.takeIf { !it.isJsonNull }?.let { subtitleBgColor = it.asString }
+            obj.get("subtitle_bg_opacity")?.takeIf { !it.isJsonNull }?.let { subtitleBgOpacity = it.asInt.coerceIn(0, 100) }
             obj.get("inline_gloss_enabled")?.takeIf { !it.isJsonNull }?.let { inlineGlossEnabled = it.asBoolean }
             obj.get("tap_lookup_enabled")?.takeIf { !it.isJsonNull }?.let { tapLookupEnabled = it.asBoolean }
             obj.get("auto_pause_on_lookup")?.takeIf { !it.isJsonNull }?.let { autoPauseOnLookup = it.asBoolean }
@@ -271,8 +280,42 @@ class ConfigManager(
             COLOR_CYAN -> 0xFF38BDF8.toInt()
             COLOR_GREEN -> 0xFF4ADE80.toInt()
             COLOR_CORAL -> 0xFFFB923C.toInt()
+            COLOR_VIOLET -> 0xFFC084FC.toInt()
+            COLOR_ROSE -> 0xFFFB7185.toInt()
             else -> 0xFFFFD54F.toInt()
         }
+
+    fun translationColorInt(): Int =
+        when (translationColor) {
+            TRANS_COLOR_WHITE -> 0xFFF4F4F6.toInt()
+            TRANS_COLOR_ICE -> 0xFFBAE6FD.toInt()
+            TRANS_COLOR_CREAM -> 0xFFFDE68A.toInt()
+            TRANS_COLOR_MINT -> 0xFFA7F3D0.toInt()
+            TRANS_COLOR_LAVENDER -> 0xFFDDD6FE.toInt()
+            TRANS_COLOR_ROSE -> 0xFFFECDD3.toInt()
+            else -> when (highlightColor) {
+                COLOR_CYAN, COLOR_GREEN -> 0xFFFDE68A.toInt()
+                else -> 0xFFBAE6FD.toInt()
+            }
+        }
+
+    fun hasCustomSubtitleBg(): Boolean = subtitleBgColor != BG_DEFAULT
+
+    /**
+     * Returns the custom ARGB background color for subtitle lines, or `null` when set to follow YouTube default.
+     */
+    fun subtitleBgArgb(): Int? {
+        val baseRgb = when (subtitleBgColor) {
+            BG_DEFAULT -> return null
+            BG_NONE -> return 0x00000000
+            BG_CHARCOAL -> 0x18181F
+            BG_NAVY -> 0x0F172A
+            BG_WARM -> 0x1C1612
+            else -> 0x000000
+        }
+        val alpha = (subtitleBgOpacity.coerceIn(0, 100) * 255 + 50) / 100
+        return (alpha shl 24) or baseRgb
+    }
 
     companion object {
         private const val KEY_UPDATED_AT = "config_updated_at"
@@ -294,6 +337,23 @@ class ConfigManager(
         const val COLOR_CYAN = "cyan"
         const val COLOR_GREEN = "green"
         const val COLOR_CORAL = "coral"
+        const val COLOR_VIOLET = "violet"
+        const val COLOR_ROSE = "rose"
+
+        const val TRANS_COLOR_AUTO = "auto"
+        const val TRANS_COLOR_WHITE = "white"
+        const val TRANS_COLOR_ICE = "ice"
+        const val TRANS_COLOR_CREAM = "cream"
+        const val TRANS_COLOR_MINT = "mint"
+        const val TRANS_COLOR_LAVENDER = "lavender"
+        const val TRANS_COLOR_ROSE = "rose"
+
+        const val BG_DEFAULT = "default"
+        const val BG_BLACK = "black"
+        const val BG_CHARCOAL = "charcoal"
+        const val BG_NAVY = "navy"
+        const val BG_WARM = "warm"
+        const val BG_NONE = "none"
 
         const val SYNC_GDRIVE_SAF = "gdrive_saf"
         const val SYNC_WEBDAV = "webdav"

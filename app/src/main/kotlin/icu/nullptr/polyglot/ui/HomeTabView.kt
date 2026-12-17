@@ -86,7 +86,7 @@ class HomeTabView(context: Context) : ScrollView(context) {
                 marginEnd = context.dp(12f)
             }
             addView(TextView(context).apply {
-                text = "PolyglotYT Learner"
+                text = "PolySub"
                 setTextColor(p.textPrimary)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)

@@ -4,7 +4,7 @@ import android.util.Log
 import icu.nullptr.polyglot.isModuleInitialized
 import icu.nullptr.polyglot.module
 
-private const val FALLBACK_TAG = "PolyglotYT"
+private const val FALLBACK_TAG = "PolySub"
 
 fun logV(tag: String, message: String, tr: Throwable? = null) {
     if (isModuleInitialized()) {

@@ -37,8 +37,8 @@ object CloudSyncManager {
         val needsSafPicker: SafPickerAction = SafPickerAction.NONE,
     )
 
-    const val SAF_DEFAULT_FILENAME = "polyglot_learner_backup.json"
-    private const val GIST_FILENAME = "polyglot_yt_sync.json"
+    const val SAF_DEFAULT_FILENAME = "polysub_backup.json"
+    private const val GIST_FILENAME = "polysub_sync.json"
     private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "PolyglotYT-CloudSync").apply { isDaemon = true }
     }
@@ -264,7 +264,7 @@ object CloudSyncManager {
         val baseUrl = PolyglotRuntime.config.webdavUrl.trim().trimEnd('/')
         val username = PolyglotRuntime.config.webdavUsername.trim()
         val password = PolyglotRuntime.config.webdavPassword
-        val relPath = PolyglotRuntime.config.webdavPath.trim().trimStart('/').ifBlank { "PolyglotYT/polyglot_sync.json" }
+        val relPath = PolyglotRuntime.config.webdavPath.trim().trimStart('/').ifBlank { "PolySub/polysub_sync.json" }
 
         require(baseUrl.startsWith("http://") || baseUrl.startsWith("https://")) {
             "请先填写有效的 WebDAV 服务器地址（如 https://dav.jianguoyun.com/dav/）"
@@ -412,7 +412,7 @@ object CloudSyncManager {
             readTimeout = 20_000
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "PolyglotYT-Learner-Android")
+            setRequestProperty("User-Agent", "PolySub-Android")
         }
         return try {
             if (conn.responseCode !in 200..299) {
@@ -431,7 +431,7 @@ object CloudSyncManager {
 
     private fun createSecretGist(token: String, content: String): String {
         val bodyObj = JsonObject().apply {
-            addProperty("description", "PolyglotYT Learner Vocabulary & Learning Settings Sync")
+            addProperty("description", "PolySub Vocabulary & Learning Settings Sync")
             addProperty("public", false)
             add(
                 "files",
@@ -451,7 +451,7 @@ object CloudSyncManager {
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("User-Agent", "PolyglotYT-Learner-Android")
+            setRequestProperty("User-Agent", "PolySub-Android")
         }
         return try {
             conn.outputStream.use { it.write(bodyObj.toString().toByteArray(Charsets.UTF_8)) }
@@ -487,7 +487,7 @@ object CloudSyncManager {
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("User-Agent", "PolyglotYT-Learner-Android")
+            setRequestProperty("User-Agent", "PolySub-Android")
         }
         try {
             conn.outputStream.use { it.write(bodyObj.toString().toByteArray(Charsets.UTF_8)) }

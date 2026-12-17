@@ -1,7 +1,7 @@
 package icu.nullptr.polyglot.youtube.settings
 
-internal const val ENTRY_TITLE = "PolyglotYT Learner"
-internal const val ENTRY_KEY = "io.github.xlhsy.polyglotlearner.settings"
+internal const val ENTRY_TITLE = "PolySub"
+internal const val ENTRY_KEY = "io.github.xlhsy.polysub.settings"
 
 internal const val PREFERENCE_CLASS_NAME = "androidx.preference.Preference"
 internal const val PREFERENCE_GROUP_CLASS_NAME = "androidx.preference.PreferenceGroup"

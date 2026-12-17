@@ -7,7 +7,7 @@
     <string name="selected">已选择</string>
     <string name="not_set">未设置</string>
     <plurals name="hook_failed">
-        <item quantity="other">PolyglotYT Learner: %d 个 hook 安装失败。请检查日志以获取详细信息。</item>
+        <item quantity="other">PolySub: %d 个 hook 安装失败。请检查日志以获取详细信息。</item>
     </plurals>
 
     <string name="enable_module">启用模块</string>

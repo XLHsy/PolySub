@@ -678,21 +678,21 @@ class VocabTabView(
                     if (entries.isEmpty()) {
                         Toast.makeText(context, "词本为空", Toast.LENGTH_SHORT).show()
                     } else {
-                        onExportToFile("polyglot_vocab.json", "application/json", UniversalVocabImporter.exportAsJson(entries))
+                        onExportToFile("polysub_vocab.json", "application/json", UniversalVocabImporter.exportAsJson(entries))
                     }
                 }
                 2 -> {
                     if (entries.isEmpty()) {
                         Toast.makeText(context, "词本为空", Toast.LENGTH_SHORT).show()
                     } else {
-                        onExportToFile("polyglot_vocab.csv", "text/csv", UniversalVocabImporter.exportAsCsv(entries))
+                        onExportToFile("polysub_vocab.csv", "text/csv", UniversalVocabImporter.exportAsCsv(entries))
                     }
                 }
                 3 -> {
                     if (entries.isEmpty()) {
                         Toast.makeText(context, "词本为空", Toast.LENGTH_SHORT).show()
                     } else {
-                        onExportToFile("polyglot_anki.tsv", "text/tab-separated-values", UniversalVocabImporter.exportAsAnkiTsv(entries))
+                        onExportToFile("polysub_anki.tsv", "text/tab-separated-values", UniversalVocabImporter.exportAsAnkiTsv(entries))
                     }
                 }
                 4 -> {

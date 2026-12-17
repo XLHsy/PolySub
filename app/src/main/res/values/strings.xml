@@ -7,8 +7,8 @@
     <string name="selected">Selected</string>
     <string name="not_set">Not set</string>
     <plurals name="hook_failed">
-        <item quantity="one">PolyglotYT Learner: %d hook failed to install. Check logs for details.</item>
-        <item quantity="other">PolyglotYT Learner: %d hooks failed to install. Check logs for details.</item>
+        <item quantity="one">PolySub: %d hook failed to install. Check logs for details.</item>
+        <item quantity="other">PolySub: %d hooks failed to install. Check logs for details.</item>
     </plurals>
 
     <string name="enable_module">Enable Module</string>

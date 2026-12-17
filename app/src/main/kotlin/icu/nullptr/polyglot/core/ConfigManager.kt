@@ -65,7 +65,7 @@ class ConfigManager(
     var webdavUrl: String by Pref("webdav_url", "https://dav.jianguoyun.com/dav/", syncAcrossProcesses = false)
     var webdavUsername: String by Pref("webdav_username", "", syncAcrossProcesses = false)
     var webdavPassword: String by Pref("webdav_password", "", syncAcrossProcesses = false)
-    var webdavPath: String by Pref("webdav_path", "PolyglotYT/polyglot_sync.json", syncAcrossProcesses = false)
+    var webdavPath: String by Pref("webdav_path", "PolySub/polysub_sync.json", syncAcrossProcesses = false)
     var gistToken: String by Pref("gist_token", "", syncAcrossProcesses = false)
     var gistId: String by Pref("gist_id", "", syncAcrossProcesses = false)
     var safBackupUri: String by Pref("saf_backup_uri", "", syncAcrossProcesses = false)

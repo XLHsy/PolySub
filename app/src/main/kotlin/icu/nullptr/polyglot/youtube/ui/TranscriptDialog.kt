@@ -869,7 +869,7 @@ object TranscriptDialog {
                 }
                 activity.startActivity(intent)
             }.onFailure {
-                Toast.makeText(activity, "请从手机桌面打开 Polyglot Learn", Toast.LENGTH_SHORT).show()
+                Toast.makeText(activity, "请从手机桌面打开 PolySub", Toast.LENGTH_SHORT).show()
             }
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)

@@ -253,7 +253,7 @@ internal class NativeSettingsPage(
                     }
                     dialogContext().startActivity(intent)
                 }.onFailure {
-                    Toast.makeText(dialogContext(), "请从桌面打开 Polyglot Learn", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(dialogContext(), "请从桌面打开 PolySub", Toast.LENGTH_SHORT).show()
                 }
             }
         }

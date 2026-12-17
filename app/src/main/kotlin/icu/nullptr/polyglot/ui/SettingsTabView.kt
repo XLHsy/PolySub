@@ -446,7 +446,7 @@ class SettingsTabView(
         webDavPanel.addView(webDavPassInput)
 
         webDavPanel.addView(UiKit.fieldLabel(context, "远程文件路径", p))
-        webDavPathInput = UiKit.inputField(context, "PolyglotYT/polyglot_sync.json", cfg.webdavPath, p = p)
+        webDavPathInput = UiKit.inputField(context, "PolySub/polysub_sync.json", cfg.webdavPath, p = p)
         webDavPanel.addView(webDavPathInput)
         syncConfigBody.addView(webDavPanel)
 
@@ -502,7 +502,7 @@ class SettingsTabView(
         cfg.webdavUrl = webDavUrlInput.text?.toString()?.trim().orEmpty()
         cfg.webdavUsername = webDavUserInput.text?.toString()?.trim().orEmpty()
         cfg.webdavPassword = webDavPassInput.text?.toString().orEmpty()
-        cfg.webdavPath = webDavPathInput.text?.toString()?.trim().orEmpty().ifBlank { "PolyglotYT/polyglot_sync.json" }
+        cfg.webdavPath = webDavPathInput.text?.toString()?.trim().orEmpty().ifBlank { "PolySub/polysub_sync.json" }
         cfg.gistToken = gistTokenInput.text?.toString()?.trim().orEmpty()
         cfg.gistId = gistIdInput.text?.toString()?.trim().orEmpty()
     }

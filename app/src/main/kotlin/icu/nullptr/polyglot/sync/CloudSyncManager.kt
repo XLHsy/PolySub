@@ -12,6 +12,7 @@ import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.core.PolyglotRuntime
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Base64
 import java.util.Date
@@ -39,11 +40,17 @@ object CloudSyncManager {
 
     const val SAF_DEFAULT_FILENAME = "polysub_backup.json"
     private const val GIST_FILENAME = "polysub_sync.json"
-    private val executor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "PolyglotYT-CloudSync").apply { isDaemon = true }
+    private val executor by lazy {
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "PolyglotYT-CloudSync").apply { isDaemon = true }
+        }
     }
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val gson = GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create()
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val compactGson = GsonBuilder().disableHtmlEscaping().create()
+
+    private class DriveUnauthorizedException : IllegalStateException("HTTP 401")
+    private class DriveNotFoundException : IllegalStateException("HTTP 404")
+    private class GistNotFoundException : IllegalStateException("Gist HTTP 404")
 
     fun syncAsync(
         mode: SyncMode,
@@ -52,6 +59,7 @@ object CloudSyncManager {
         executor.execute {
             val outcome = runCatching {
                 when (PolyglotRuntime.config.syncProvider) {
+                    ConfigManager.SYNC_GDRIVE_OAUTH -> syncWithGoogleDriveOAuth(mode)
                     ConfigManager.SYNC_GDRIVE_SAF -> syncWithSafDocument(mode)
                     ConfigManager.SYNC_GIST -> syncWithGitHubGist(mode)
                     else -> syncWithWebDav(mode)
@@ -102,7 +110,7 @@ object CloudSyncManager {
 
                 val remote = readSafText(context, uri)
                 require(remote.isNotBlank()) { "所选备份文件为空" }
-                val (added, updated) = applyRemotePayload(remote)
+                val (added, updated) = applyRemotePayload(remote, forceConfigOverwrite = !alsoTryWriteBack)
                 val total = PolyglotRuntime.vocab.activeCount()
 
                 if (alsoTryWriteBack) {
@@ -143,6 +151,197 @@ object CloudSyncManager {
         mainHandler.post { onComplete(outcome) }
     }
 
+    private fun <T> withDriveTokenRetry(block: (accessToken: String) -> T): T {
+        val token = GoogleDriveAuthManager.ensureValidAccessToken(forceRefresh = false)
+        return try {
+            block(token)
+        } catch (_: DriveUnauthorizedException) {
+            PolyglotRuntime.config.googleAccessToken = ""
+            PolyglotRuntime.config.googleTokenExpiresAtMs = 0L
+            val refreshed = GoogleDriveAuthManager.ensureValidAccessToken(forceRefresh = true)
+            block(refreshed)
+        }
+    }
+
+    private fun syncWithGoogleDriveOAuth(mode: SyncMode): SyncOutcome {
+        var fileId = PolyglotRuntime.config.googleDriveFileId.trim()
+        if (fileId.isBlank()) {
+            fileId = withDriveTokenRetry { findAppDataFileId(it) }
+            if (fileId.isNotBlank()) {
+                PolyglotRuntime.config.googleDriveFileId = fileId
+            }
+        }
+
+        var added = 0
+        var updated = 0
+        if (fileId.isNotBlank() && mode != SyncMode.PUSH_OVERWRITE) {
+            val remote = withDriveTokenRetry { downloadDriveFileOrNull(it, fileId) }
+            if (remote == null) {
+                // Cached fileId no longer exists; re-query appDataFolder
+                fileId = withDriveTokenRetry { findAppDataFileId(it) }
+                PolyglotRuntime.config.googleDriveFileId = fileId
+                val retryRemote = if (fileId.isNotBlank()) {
+                    withDriveTokenRetry { downloadDriveFileOrNull(it, fileId) }
+                } else {
+                    null
+                }
+                if (!retryRemote.isNullOrBlank()) {
+                    val res = applyRemotePayload(retryRemote, forceConfigOverwrite = mode == SyncMode.PULL_MERGE)
+                    added = res.first
+                    updated = res.second
+                }
+            } else if (remote.isNotBlank()) {
+                val res = applyRemotePayload(remote, forceConfigOverwrite = mode == SyncMode.PULL_MERGE)
+                added = res.first
+                updated = res.second
+            }
+        } else if (fileId.isBlank() && mode == SyncMode.PULL_MERGE) {
+            return SyncOutcome(false, "Google 云盘尚未找到备份文件，请先执行一次「立即双向同步」")
+        }
+
+        if (mode != SyncMode.PULL_MERGE) {
+            val payload = buildSyncPayloadJson()
+            if (fileId.isBlank()) {
+                fileId = withDriveTokenRetry { createAppDataFile(it, payload) }
+                PolyglotRuntime.config.googleDriveFileId = fileId
+            } else {
+                try {
+                    withDriveTokenRetry { updateDriveFile(it, fileId, payload) }
+                } catch (_: DriveNotFoundException) {
+                    // Cached remote file was deleted; recreate cleanly in appDataFolder
+                    fileId = withDriveTokenRetry { createAppDataFile(it, payload) }
+                    PolyglotRuntime.config.googleDriveFileId = fileId
+                }
+            }
+        }
+
+        val total = PolyglotRuntime.vocab.activeCount()
+        val acct = PolyglotRuntime.config.googleAccountEmail.ifBlank { "Google 云盘" }
+        return when (mode) {
+            SyncMode.BIDIRECTIONAL_MERGE ->
+                SyncOutcome(true, "$acct 双向同步完成（新增 $added，更新 $updated，共 $total 词）")
+            SyncMode.PUSH_OVERWRITE ->
+                SyncOutcome(true, "已覆盖上传至 $acct（共 $total 词）")
+            SyncMode.PULL_MERGE ->
+                SyncOutcome(true, "已从 $acct 拉取合并（新增 $added，更新 $updated，共 $total 词）")
+        }
+    }
+
+    private fun findAppDataFileId(accessToken: String): String {
+        val q = URLEncoder.encode("name='$GIST_FILENAME' and trashed=false", "UTF-8")
+        val url = "https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=$q&fields=files(id,name,modifiedTime)&pageSize=1"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            setRequestProperty("Authorization", "Bearer $accessToken")
+        }
+        return try {
+            if (conn.responseCode == 401) throw DriveUnauthorizedException()
+            if (conn.responseCode !in 200..299) {
+                val err = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                throw IllegalStateException("查询 Google 云盘失败 (HTTP ${conn.responseCode}): ${err.take(140)}")
+            }
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val files = JsonParser.parseString(body).asJsonObject.getAsJsonArray("files")
+            if (files != null && files.size() > 0) {
+                files[0].asJsonObject.get("id")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+            } else {
+                ""
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun downloadDriveFileOrNull(accessToken: String, fileId: String): String? {
+        val url = "https://www.googleapis.com/drive/v3/files/${URLEncoder.encode(fileId, "UTF-8")}?alt=media"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15_000
+            readTimeout = 25_000
+            setRequestProperty("Authorization", "Bearer $accessToken")
+        }
+        return try {
+            when (conn.responseCode) {
+                in 200..299 -> conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                401 -> throw DriveUnauthorizedException()
+                404 -> null
+                else -> {
+                    val err = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    throw IllegalStateException("下载 Google 云盘备份失败 (HTTP ${conn.responseCode}): ${err.take(140)}")
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun createAppDataFile(accessToken: String, payloadJson: String): String {
+        val boundary = "polysub_boundary_${System.currentTimeMillis()}"
+        val metadata = JsonObject().apply {
+            addProperty("name", GIST_FILENAME)
+            add("parents", com.google.gson.JsonArray().apply { add("appDataFolder") })
+        }.toString()
+        val multipart = buildString {
+            append("--").append(boundary).append("\r\n")
+            append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+            append(metadata).append("\r\n")
+            append("--").append(boundary).append("\r\n")
+            append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+            append(payloadJson).append("\r\n")
+            append("--").append(boundary).append("--\r\n")
+        }
+        val conn = (URL("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 15_000
+            readTimeout = 25_000
+            setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
+        }
+        return try {
+            conn.outputStream.use { it.write(multipart.toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode == 401) throw DriveUnauthorizedException()
+            if (conn.responseCode !in 200..299) {
+                val err = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                throw IllegalStateException("创建 Google 云盘备份失败 (HTTP ${conn.responseCode}): ${err.take(140)}")
+            }
+            val resp = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            JsonParser.parseString(resp).asJsonObject.get("id").asString
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun updateDriveFile(accessToken: String, fileId: String, payloadJson: String) {
+        val url = "https://www.googleapis.com/upload/drive/v3/files/${URLEncoder.encode(fileId, "UTF-8")}?uploadType=media"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            // Android HttpURLConnection rejects "PATCH" on older stacks; Google Drive v3 officially accepts POST + X-HTTP-Method-Override: PATCH
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 15_000
+            readTimeout = 25_000
+            setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("X-HTTP-Method-Override", "PATCH")
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+        }
+        try {
+            conn.outputStream.use { it.write(payloadJson.toByteArray(Charsets.UTF_8)) }
+            when (conn.responseCode) {
+                in 200..299 -> Unit
+                401 -> throw DriveUnauthorizedException()
+                404 -> throw DriveNotFoundException()
+                else -> {
+                    val err = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    throw IllegalStateException("更新 Google 云盘备份失败 (HTTP ${conn.responseCode}): ${err.take(140)}")
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun syncWithSafDocument(mode: SyncMode): SyncOutcome {
         val ctx = PolyglotRuntime.appContext
         val uriStr = PolyglotRuntime.config.safBackupUri.trim()
@@ -178,7 +377,7 @@ object CloudSyncManager {
             }
             val remote = readResult.getOrNull().orEmpty()
             if (remote.isNotBlank()) {
-                val res = applyRemotePayload(remote)
+                val res = applyRemotePayload(remote, forceConfigOverwrite = mode == SyncMode.PULL_MERGE)
                 added = res.first
                 updated = res.second
             } else if (mode == SyncMode.PULL_MERGE) {
@@ -239,24 +438,43 @@ object CloudSyncManager {
     }
 
     private fun buildSyncPayloadJson(): String {
+        PolyglotRuntime.vocab.pruneExpiredTombstones()
         val root = JsonObject().apply {
             addProperty("schemaVersion", 1)
             addProperty("exportedAt", System.currentTimeMillis())
             add("config", JsonParser.parseString(PolyglotRuntime.config.exportSharedJson(includeSecrets = false)))
             add("vocab", JsonParser.parseString(PolyglotRuntime.vocab.exportJson(includeDeleted = true)))
+            add("vocabTestHistory", JsonParser.parseString(icu.nullptr.polyglot.vocab.VocabTestEngine.exportHistoryJson()))
+            if (PolyglotRuntime.wordStats.youtubeUniqueWordCount() > 0 || PolyglotRuntime.wordStats.allTvShows().isNotEmpty()) {
+                add("wordStats", JsonParser.parseString(PolyglotRuntime.wordStats.exportFullJson()))
+            }
         }
-        return gson.toJson(root)
+        return compactGson.toJson(root)
     }
 
-    private fun applyRemotePayload(remoteBody: String): Pair<Int, Int> {
+    private fun applyRemotePayload(
+        remoteBody: String,
+        forceConfigOverwrite: Boolean = false,
+    ): Pair<Int, Int> {
         val root = JsonParser.parseString(remoteBody).asJsonObject
         root.getAsJsonObject("config")?.let { cfgObj ->
             val remoteUpdated = cfgObj.get("config_updated_at")?.takeIf { !it.isJsonNull }?.asLong ?: 0L
-            PolyglotRuntime.config.applySharedJson(cfgObj.toString(), remoteUpdated, fromRemoteSync = true)
+            PolyglotRuntime.config.applySharedJson(
+                json = cfgObj.toString(),
+                remoteUpdatedAt = remoteUpdated,
+                fromRemoteSync = true,
+                forceOverwrite = forceConfigOverwrite,
+            )
         }
         val vocabArr = root.get("vocab")?.toString().orEmpty()
         val incoming = PolyglotRuntime.vocab.parseEntriesJson(vocabArr)
         val stats = PolyglotRuntime.vocab.mergeEntries(incoming, notifyBridge = true)
+        root.get("vocabTestHistory")?.takeIf { it.isJsonArray }?.let { hist ->
+            icu.nullptr.polyglot.vocab.VocabTestEngine.importAndMergeHistoryJson(hist.toString())
+        }
+        root.get("wordStats")?.takeIf { it.isJsonObject }?.let { ws ->
+            PolyglotRuntime.wordStats.importAndMergeFullJson(ws.toString())
+        }
         return stats.added to stats.updated
     }
 
@@ -283,7 +501,7 @@ object CloudSyncManager {
         if (mode != SyncMode.PUSH_OVERWRITE) {
             val remote = webDavGetOrNull(targetUrl, authHeader)
             if (remote != null && remote.isNotBlank()) {
-                val res = applyRemotePayload(remote)
+                val res = applyRemotePayload(remote, forceConfigOverwrite = mode == SyncMode.PULL_MERGE)
                 added = res.first
                 updated = res.second
             } else if (mode == SyncMode.PULL_MERGE) {
@@ -377,9 +595,19 @@ object CloudSyncManager {
         var updated = 0
 
         if (gistId.isNotBlank() && mode != SyncMode.PUSH_OVERWRITE) {
-            val remoteJson = fetchGistContent(token, gistId)
+            val remoteJson = try {
+                fetchGistContent(token, gistId)
+            } catch (_: GistNotFoundException) {
+                if (mode == SyncMode.PULL_MERGE) {
+                    return SyncOutcome(false, "未找到该 Gist (HTTP 404)，请检查 Gist ID 或先执行「立即双向同步」重新创建")
+                }
+                // Stale/deleted Gist ID: clear and recreate below during upload step
+                PolyglotRuntime.config.gistId = ""
+                gistId = ""
+                null
+            }
             if (!remoteJson.isNullOrBlank()) {
-                val res = applyRemotePayload(remoteJson)
+                val res = applyRemotePayload(remoteJson, forceConfigOverwrite = mode == SyncMode.PULL_MERGE)
                 added = res.first
                 updated = res.second
             }
@@ -394,7 +622,13 @@ object CloudSyncManager {
                 PolyglotRuntime.config.gistId = createdId
                 gistId = createdId
             } else {
-                updateGist(token, gistId, payload)
+                try {
+                    updateGist(token, gistId, payload)
+                } catch (_: GistNotFoundException) {
+                    val createdId = createSecretGist(token, payload)
+                    PolyglotRuntime.config.gistId = createdId
+                    gistId = createdId
+                }
             }
         }
 
@@ -415,15 +649,51 @@ object CloudSyncManager {
             setRequestProperty("User-Agent", "PolySub-Android")
         }
         return try {
+            if (conn.responseCode == 404) throw GistNotFoundException()
             if (conn.responseCode !in 200..299) {
                 throw IllegalStateException("Gist 读取失败: HTTP ${conn.responseCode}")
             }
             val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val files = JsonParser.parseString(body).asJsonObject.getAsJsonObject("files") ?: return null
-            val fileObj = files.getAsJsonObject(GIST_FILENAME)
-                ?: files.entrySet().firstOrNull()?.value?.asJsonObject
-                ?: return null
-            fileObj.get("content")?.takeIf { !it.isJsonNull }?.asString
+            extractGistFileContent(body) { rawUrl ->
+                downloadRawGistUrl(token, rawUrl)
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    internal fun extractGistFileContent(
+        gistApiBody: String,
+        rawUrlFetcher: (String) -> String,
+    ): String? {
+        val files = JsonParser.parseString(gistApiBody).asJsonObject.getAsJsonObject("files") ?: return null
+        val fileObj = files.getAsJsonObject(GIST_FILENAME)
+            ?: files.entrySet().firstOrNull()?.value?.takeIf { it.isJsonObject }?.asJsonObject
+            ?: return null
+        val truncated = fileObj.get("truncated")?.takeIf { it.isJsonPrimitive }?.let {
+            runCatching { it.asBoolean }.getOrDefault(false)
+        } ?: false
+        val inlineContent = fileObj.get("content")?.takeIf { !it.isJsonNull }?.asString
+        val rawUrl = fileObj.get("raw_url")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+        if ((truncated || inlineContent == null) && rawUrl.startsWith("https://")) {
+            return rawUrlFetcher(rawUrl)
+        }
+        return inlineContent
+    }
+
+    private fun downloadRawGistUrl(token: String, rawUrl: String): String {
+        val conn = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15_000
+            readTimeout = 25_000
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("User-Agent", "PolySub-Android")
+        }
+        return try {
+            if (conn.responseCode !in 200..299) {
+                throw IllegalStateException("下载完整 Gist 备份失败: HTTP ${conn.responseCode}")
+            }
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {
             conn.disconnect()
         }
@@ -491,6 +761,7 @@ object CloudSyncManager {
         }
         try {
             conn.outputStream.use { it.write(bodyObj.toString().toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode == 404) throw GistNotFoundException()
             if (conn.responseCode !in 200..299) {
                 val err = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                 throw IllegalStateException("更新 Gist 失败: HTTP ${conn.responseCode} ${err.take(120)}")

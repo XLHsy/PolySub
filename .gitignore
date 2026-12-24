@@ -1,5 +1,6 @@
 ref/
 .gradle/
+.kotlin/
 build/
 **/build/
 local.properties
@@ -9,4 +10,5 @@ release/
 *.jks
 *.keystore
 *.p12
+*.pem
 .agent/

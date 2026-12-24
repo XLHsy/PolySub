@@ -10,6 +10,7 @@ import android.os.Looper
 import icu.nullptr.polyglot.BuildConfig
 import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.vocab.VocabRepository
+import icu.nullptr.polyglot.vocab.WordStatsRepository
 import java.util.concurrent.Executors
 
 object PolyglotBridge {
@@ -25,14 +26,19 @@ object PolyglotBridge {
     const val METHOD_PUT_CONFIG = "put_config"
     const val METHOD_MERGE_VOCAB = "merge_vocab"
     const val METHOD_RECORD_ENCOUNTERS = "record_encounters"
+    const val METHOD_RECORD_WORD_STATS = "record_word_stats"
 
     const val KEY_CONFIG_JSON = "config_json"
     const val KEY_CONFIG_UPDATED_AT = "config_updated_at"
+    const val KEY_CONFIG_ONLY = "config_only"
     const val KEY_VOCAB_JSON = "vocab_json"
     const val KEY_VOCAB_USE_STREAM = "vocab_use_stream"
     const val KEY_VOCAB_VERSION = "vocab_version"
     const val KEY_CLIENT_VOCAB_VERSION = "client_vocab_version"
     const val KEY_WORDS_ARRAY = "words_array"
+    const val KEY_WORD_COUNTS_ARRAY = "word_counts_array"
+    const val KEY_VIDEO_TITLE = "video_title"
+    const val KEY_TOTAL_TOKENS = "total_tokens"
     const val KEY_HOST_CONNECTED = "host_connected"
 
     fun grantUriToYouTube(context: Context) {
@@ -61,6 +67,8 @@ object PolyglotRuntime {
     lateinit var config: ConfigManager
         private set
     lateinit var vocab: VocabRepository
+        private set
+    lateinit var wordStats: WordStatsRepository
         private set
     lateinit var res: Resources
         private set
@@ -91,6 +99,7 @@ object PolyglotRuntime {
         hostVersionName = resolveInstalledYouTubeVersion(appCtx)
         config = ConfigManager(appCtx, fileManager.configDir, isHostProcess = false)
         vocab = VocabRepository(appCtx, fileManager.vocabDir, isHostProcess = false)
+        wordStats = WordStatsRepository(appCtx, fileManager.vocabDir, isHostProcess = false)
         PolyglotBridge.grantUriToYouTube(appCtx)
         initialized = true
     }
@@ -108,6 +117,7 @@ object PolyglotRuntime {
         hostVersionName = youtubeVersionName.ifBlank { DEFAULT_YT_VERSION }
         config = ConfigManager(context, fileManager.configDir, isHostProcess = true)
         vocab = VocabRepository(context, fileManager.vocabDir, isHostProcess = true)
+        wordStats = WordStatsRepository(context, fileManager.vocabDir, isHostProcess = true)
         initialized = true
 
         tryRegisterHostObserver()

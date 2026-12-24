@@ -47,6 +47,11 @@ object UiIcons {
         LAYERS,
         TRASH,
         CLIPBOARD,
+        FLASHCARD,
+        QUIZ,
+        CHART,
+        FILM,
+        USER,
     }
 
     fun drawable(
@@ -74,6 +79,67 @@ object UiIcons {
             setImageDrawable(drawable(context, icon, color, sizeDp, strokeDp))
             scaleType = ImageView.ScaleType.CENTER_INSIDE
         }
+
+    /** Crisp 4-color official Google "G" mark drawn purely on Canvas (zero bitmap/XML assets). */
+    fun googleGDrawable(context: Context, sizeDp: Float = 18f): Drawable =
+        GoogleGDrawable(dp(context, sizeDp))
+
+    private class GoogleGDrawable(private val intrinsicPx: Int) : Drawable() {
+        private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.BUTT
+        }
+        private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xFF4285F4.toInt()
+        }
+        private val rect = RectF()
+
+        override fun getIntrinsicWidth(): Int = intrinsicPx
+        override fun getIntrinsicHeight(): Int = intrinsicPx
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            if (b.isEmpty) return
+            val size = min(b.width(), b.height()).toFloat()
+            val cx = b.exactCenterX()
+            val cy = b.exactCenterY()
+            val stroke = size * 0.205f
+            val r = (size - stroke) * 0.48f
+            arcPaint.strokeWidth = stroke
+            rect.set(cx - r, cy - r, cx + r, cy + r)
+
+            // Red (top-left to top-right)
+            arcPaint.color = 0xFFEA4335.toInt()
+            canvas.drawArc(rect, 212f, 108f, false, arcPaint)
+            // Yellow (left)
+            arcPaint.color = 0xFFFBBC05.toInt()
+            canvas.drawArc(rect, 148f, 66f, false, arcPaint)
+            // Green (bottom)
+            arcPaint.color = 0xFF34A853.toInt()
+            canvas.drawArc(rect, 40f, 110f, false, arcPaint)
+            // Blue (right-lower arc + center horizontal bar)
+            arcPaint.color = 0xFF4285F4.toInt()
+            canvas.drawArc(rect, -8f, 52f, false, arcPaint)
+            val barHalfH = stroke * 0.49f
+            canvas.drawRect(cx, cy - barHalfH, cx + r + stroke * 0.49f, cy + barHalfH, barPaint)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            arcPaint.alpha = alpha
+            barPaint.alpha = alpha
+            invalidateSelf()
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            arcPaint.colorFilter = colorFilter
+            barPaint.colorFilter = colorFilter
+            invalidateSelf()
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
 
     private fun dp(context: Context, value: Float): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, context.resources.displayMetrics).toInt()
@@ -413,6 +479,59 @@ object UiIcons {
                     c.drawRoundRect(rect, 2f * u, 2f * u, strokePaint)
                     rect.set(9f * u, 3.8f * u, 15f * u, 7f * u)
                     c.drawRoundRect(rect, 1.2f * u, 1.2f * u, strokePaint)
+                }
+
+                Icon.FLASHCARD -> {
+                    rect.set(3.8f * u, 6.5f * u, 17.5f * u, 18.8f * u)
+                    c.drawRoundRect(rect, 2.2f * u, 2.2f * u, strokePaint)
+                    path.moveTo(7.2f * u, 6.5f * u)
+                    path.lineTo(7.2f * u, 5.2f * u)
+                    path.quadTo(7.2f * u, 4f * u, 8.6f * u, 4f * u)
+                    path.lineTo(18.8f * u, 4f * u)
+                    path.quadTo(20.2f * u, 4f * u, 20.2f * u, 5.4f * u)
+                    path.lineTo(20.2f * u, 14.8f * u)
+                    path.quadTo(20.2f * u, 16f * u, 18.8f * u, 16f * u)
+                    path.lineTo(17.5f * u, 16f * u)
+                    c.drawPath(path, strokePaint)
+                    c.drawLine(7.2f * u, 11.2f * u, 14f * u, 11.2f * u, strokePaint)
+                    c.drawLine(7.2f * u, 14.5f * u, 11.6f * u, 14.5f * u, strokePaint)
+                }
+
+                Icon.QUIZ -> {
+                    c.drawCircle(12f * u, 12f * u, 8.5f * u, strokePaint)
+                    path.moveTo(9.4f * u, 9.4f * u)
+                    path.cubicTo(9.4f * u, 7.6f * u, 14.6f * u, 7.6f * u, 14.6f * u, 9.8f * u)
+                    path.cubicTo(14.6f * u, 11.4f * u, 12f * u, 11.6f * u, 12f * u, 13.5f * u)
+                    c.drawPath(path, strokePaint)
+                    c.drawCircle(12f * u, 16.6f * u, 1.05f * u, fillPaint)
+                }
+
+                Icon.CHART -> {
+                    c.drawLine(4.5f * u, 19.2f * u, 19.5f * u, 19.2f * u, strokePaint)
+                    rect.set(5.8f * u, 12.5f * u, 8.8f * u, 19.2f * u)
+                    c.drawRoundRect(rect, 0.9f * u, 0.9f * u, strokePaint)
+                    rect.set(10.5f * u, 8.5f * u, 13.5f * u, 19.2f * u)
+                    c.drawRoundRect(rect, 0.9f * u, 0.9f * u, strokePaint)
+                    rect.set(15.2f * u, 5.2f * u, 18.2f * u, 19.2f * u)
+                    c.drawRoundRect(rect, 0.9f * u, 0.9f * u, strokePaint)
+                }
+
+                Icon.FILM -> {
+                    rect.set(3.8f * u, 5.2f * u, 20.2f * u, 18.8f * u)
+                    c.drawRoundRect(rect, 2f * u, 2f * u, strokePaint)
+                    c.drawLine(8f * u, 5.2f * u, 8f * u, 18.8f * u, strokePaint)
+                    c.drawLine(16f * u, 5.2f * u, 16f * u, 18.8f * u, strokePaint)
+                    c.drawLine(3.8f * u, 9.8f * u, 8f * u, 9.8f * u, strokePaint)
+                    c.drawLine(3.8f * u, 14.2f * u, 8f * u, 14.2f * u, strokePaint)
+                    c.drawLine(16f * u, 9.8f * u, 20.2f * u, 9.8f * u, strokePaint)
+                    c.drawLine(16f * u, 14.2f * u, 20.2f * u, 14.2f * u, strokePaint)
+                }
+
+                Icon.USER -> {
+                    c.drawCircle(12f * u, 8.4f * u, 3.6f * u, strokePaint)
+                    path.moveTo(5.2f * u, 19.2f * u)
+                    path.cubicTo(5.2f * u, 15.2f * u, 18.8f * u, 15.2f * u, 18.8f * u, 19.2f * u)
+                    c.drawPath(path, strokePaint)
                 }
             }
         }

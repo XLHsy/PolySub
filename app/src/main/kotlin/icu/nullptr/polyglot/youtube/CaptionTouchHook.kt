@@ -20,14 +20,15 @@ import android.widget.ScrollView
 import android.widget.TextView
 import icu.nullptr.polyglot.captions.MaskedTranslationSpan
 import icu.nullptr.polyglot.captions.OriginalSentenceSpan
+import icu.nullptr.polyglot.captions.VocabMatchSpan
 import icu.nullptr.polyglot.core.PolyglotRuntime
+import icu.nullptr.polyglot.util.DexKitSession
 import icu.nullptr.polyglot.util.hook
 import icu.nullptr.polyglot.util.hookAfter
 import icu.nullptr.polyglot.util.hookBefore
 import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.youtube.ui.TranscriptDialog
 import icu.nullptr.polyglot.youtube.ui.WordCardDialog
-import org.luckypray.dexkit.DexKitBridge
 import java.lang.reflect.Field
 import java.lang.reflect.Modifier
 import java.util.Collections
@@ -63,7 +64,7 @@ object CaptionTouchHook : BaseHook {
     private var controlDownRawY = 0f
     private var lastSyncCheckMs = 0L
 
-    override fun install(dexkit: DexKitBridge): Int {
+    override fun install(dexkit: DexKitSession): Int {
         runCatching {
             val resumeMethod = Activity::class.java.getDeclaredMethod("onResume").apply { isAccessible = true }
             hookAfter(resumeMethod) { _, _ ->
@@ -250,12 +251,24 @@ object CaptionTouchHook : BaseHook {
                 }
                 val fullSentence = CaptionHook.fullSentenceForFragment(target.sentence)
                 val existingTrans = CaptionHook.translationForCue(fullSentence).orEmpty()
+                val videoId = MediaSessionHook.currentVideoId().ifBlank {
+                    if (MediaSessionHook.isInitialVideo()) {
+                        MediaSessionHook.extractYouTubeVideoId(activity.intent?.dataString)
+                    } else {
+                        ""
+                    }
+                }
+                val videoTitle = MediaSessionHook.currentVideoTitle()
+                val videoTsMs = MediaSessionHook.currentPositionMs().coerceAtLeast(0L)
                 WordCardDialog.show(
                     activity = activity,
                     rawWord = target.word,
                     contextSentence = fullSentence,
                     existingTranslation = existingTrans,
                     resumeOnDismiss = shouldAutoPause,
+                    videoId = videoId,
+                    videoTitle = videoTitle,
+                    videoTimestampMs = videoTsMs,
                 )
             }
         }
@@ -628,6 +641,16 @@ object CaptionTouchHook : BaseHook {
         }
 
         if (!PolyglotRuntime.config.tapLookupEnabled) return null
+
+        val phraseSpan = editable.getSpans(offset, (offset + 1).coerceAtMost(editable.length), VocabMatchSpan::class.java)
+            .firstOrNull { ' ' in it.headword }
+        if (phraseSpan != null) {
+            val spanStart = editable.getSpanStart(phraseSpan).coerceAtLeast(0)
+            val spanEnd = editable.getSpanEnd(phraseSpan).coerceIn(spanStart, editable.length)
+            val origSpan = editable.getSpans(spanStart, spanEnd, OriginalSentenceSpan::class.java).firstOrNull()
+            val sentence = origSpan?.sentence ?: extractLineAround(editable.toString(), spanStart, spanEnd)
+            return TapTarget.EnglishWord(word = phraseSpan.headword, sentence = sentence)
+        }
 
         val text = editable.toString()
         var probe = offset

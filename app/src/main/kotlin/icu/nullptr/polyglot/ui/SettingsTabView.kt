@@ -1,17 +1,24 @@
 package icu.nullptr.polyglot.ui
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -21,6 +28,7 @@ import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.core.PolyglotRuntime
 import icu.nullptr.polyglot.settings.SettingsOptions
 import icu.nullptr.polyglot.sync.CloudSyncManager
+import icu.nullptr.polyglot.sync.GoogleDriveAuthManager
 import icu.nullptr.polyglot.translate.ConnectivityTestResult
 import icu.nullptr.polyglot.translate.ConnectivityTester
 import icu.nullptr.polyglot.ui.UiKit.dp
@@ -71,9 +79,19 @@ class SettingsTabView(
     private val syncAccountSummary: TextView
     private val syncChevron: ImageView
     private val syncConfigBody: LinearLayout
+    private val googleOAuthSeg: TextView
     private val gdriveSeg: TextView
     private val webDavSeg: TextView
     private val gistSeg: TextView
+    private val googleOAuthPanel: LinearLayout
+    private val googleSignedOutBox: LinearLayout
+    private val googleOneTapBtn: LinearLayout
+    private val googleOneTapLabel: TextView
+    private val googleSignedInCard: LinearLayout
+    private val googleAvatarText: TextView
+    private val googleDisplayNameText: TextView
+    private val googleEmailText: TextView
+    private val googleHintLink: TextView
     private val gdrivePanel: LinearLayout
     private val gdriveFileStatusView: TextView
     private val webDavPanel: LinearLayout
@@ -85,6 +103,7 @@ class SettingsTabView(
     private val gistTokenInput: EditText
     private val gistIdInput: EditText
     private var syncConfigExpanded: Boolean
+    private var isSyncingInputs = false
 
     init {
         isFillViewport = true
@@ -92,7 +111,10 @@ class SettingsTabView(
         val cfg = PolyglotRuntime.config
 
         // Expand sync credentials automatically only if not yet configured
-        syncConfigExpanded = cfg.safBackupUri.isBlank() && cfg.webdavUsername.isBlank() && cfg.gistToken.isBlank()
+        syncConfigExpanded = !GoogleDriveAuthManager.isSignedIn() &&
+            cfg.safBackupUri.isBlank() &&
+            cfg.webdavUsername.isBlank() &&
+            cfg.gistToken.isBlank()
 
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -324,7 +346,7 @@ class SettingsTabView(
         // Collapsible Cloud Account Config
         val (syncAccHeader, syncAccBadge, syncAccCh) = collapsibleRow(
             "同步方式与账号",
-            "支持 Google 云盘（零配置）、坚果云 WebDAV 与 GitHub Gist",
+            "支持 Google 账号登录（Drive API）、云盘文件、WebDAV 与 GitHub Gist",
         ) {
             syncConfigExpanded = !syncConfigExpanded
             refreshSyncUI()
@@ -343,11 +365,22 @@ class SettingsTabView(
             background = UiKit.rounded(p.bgElevated, context.dp(12f))
             setPadding(context.dp(3f), context.dp(3f), context.dp(3f), context.dp(3f))
         }
-        gdriveSeg = TextView(context).apply {
-            text = "Google 云盘"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        googleOAuthSeg = TextView(context).apply {
+            text = "Google 账号"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
             gravity = Gravity.CENTER
-            setPadding(context.dp(4f), context.dp(8.5f), context.dp(4f), context.dp(8.5f))
+            setPadding(context.dp(2f), context.dp(8.5f), context.dp(2f), context.dp(8.5f))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f)
+            setOnClickListener {
+                cfg.syncProvider = ConfigManager.SYNC_GDRIVE_OAUTH
+                refreshSyncUI()
+            }
+        }
+        gdriveSeg = TextView(context).apply {
+            text = "云盘文件"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
+            gravity = Gravity.CENTER
+            setPadding(context.dp(2f), context.dp(8.5f), context.dp(2f), context.dp(8.5f))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 cfg.syncProvider = ConfigManager.SYNC_GDRIVE_SAF
@@ -356,30 +389,211 @@ class SettingsTabView(
         }
         webDavSeg = TextView(context).apply {
             text = "WebDAV"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
             gravity = Gravity.CENTER
-            setPadding(context.dp(4f), context.dp(8.5f), context.dp(4f), context.dp(8.5f))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setPadding(context.dp(2f), context.dp(8.5f), context.dp(2f), context.dp(8.5f))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f)
             setOnClickListener {
                 cfg.syncProvider = ConfigManager.SYNC_WEBDAV
                 refreshSyncUI()
             }
         }
         gistSeg = TextView(context).apply {
-            text = "GitHub Gist"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            text = "Gist"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
             gravity = Gravity.CENTER
-            setPadding(context.dp(4f), context.dp(8.5f), context.dp(4f), context.dp(8.5f))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setPadding(context.dp(2f), context.dp(8.5f), context.dp(2f), context.dp(8.5f))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.75f)
             setOnClickListener {
                 cfg.syncProvider = ConfigManager.SYNC_GIST
                 refreshSyncUI()
             }
         }
+        segTrack.addView(googleOAuthSeg)
         segTrack.addView(gdriveSeg)
         segTrack.addView(webDavSeg)
         segTrack.addView(gistSeg)
         syncConfigBody.addView(segTrack)
+
+        // Panel A: Native One-Tap Google Account Sign-In (Google Play Services AuthorizationClient)
+        googleOAuthPanel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, context.dp(12f), 0, context.dp(4f))
+        }
+
+        // Signed-out sleek Google Sign-In state (zero developer textboxes!)
+        googleSignedOutBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        googleOneTapBtn = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = UiKit.ripple(
+                fillColor = if (p.isDark) 0xFFF4F4F5.toInt() else Color.WHITE,
+                radiusPx = context.dp(14f),
+                strokeColor = if (p.isDark) 0x22FFFFFF else 0x22000000,
+                strokeWidth = context.dp(1f),
+                rippleColor = 0x1F000000,
+            )
+            setPadding(context.dp(16f), context.dp(13f), context.dp(16f), context.dp(13f))
+            isClickable = true
+            isFocusable = true
+            addView(
+                ImageView(context).apply {
+                    setImageDrawable(UiIcons.googleGDrawable(context, 19f))
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    layoutParams = LinearLayout.LayoutParams(context.dp(19f), context.dp(19f)).apply {
+                        marginEnd = context.dp(10f)
+                    }
+                },
+            )
+            googleOneTapLabel = TextView(context).apply {
+                text = "使用 Google 账号一键登录"
+                setTextColor(0xFF141418.toInt())
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                isSingleLine = true
+            }
+            addView(googleOneTapLabel)
+            setOnClickListener {
+                if (GoogleDriveAuthManager.isSignInInProgress()) {
+                    GoogleDriveAuthManager.cancelPendingSignIn()
+                    refreshSyncUI()
+                    Toast.makeText(context, "已取消登录", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                startGoogleNativeSignIn(switchAccount = false)
+            }
+        }
+        googleSignedOutBox.addView(googleOneTapBtn)
+        googleSignedOutBox.addView(TextView(context).apply {
+            text = "直接唤起系统 Google 账号弹窗一键授权，自动静默同步至专属云盘空间"
+            setTextColor(p.textMuted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
+            gravity = Gravity.CENTER
+            setLineSpacing(0f, 1.2f)
+            setPadding(context.dp(6f), context.dp(8f), context.dp(6f), 0)
+        })
+        googleOAuthPanel.addView(googleSignedOutBox)
+
+        // Signed-in sleek Account Profile Card
+        googleSignedInCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiKit.rounded(p.bgInput, context.dp(15f), p.strokeSubtle, context.dp(1f))
+            setPadding(context.dp(14f), context.dp(13f), context.dp(14f), context.dp(12f))
+        }
+        val profileRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val avatarCircle = FrameLayout(context).apply {
+            val sz = context.dp(40f)
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply { marginEnd = context.dp(12f) }
+            background = UiKit.rounded(p.accentSoft, sz / 2, if (p.isDark) 0x44E5A93B else 0x2AB8730B, context.dp(1f))
+            googleAvatarText = TextView(context).apply {
+                text = "G"
+                setTextColor(p.accentText)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+            }
+            addView(googleAvatarText)
+        }
+        val nameCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = context.dp(8f)
+            }
+            googleDisplayNameText = TextView(context).apply {
+                setTextColor(p.textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.8f)
+                typeface = Typeface.DEFAULT_BOLD
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            googleEmailText = TextView(context).apply {
+                setTextColor(p.textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, context.dp(2f), 0, 0)
+            }
+            addView(googleDisplayNameText)
+            addView(googleEmailText)
+        }
+        val connectedPill = TextView(context).apply {
+            text = "已连接"
+            setTextColor(p.success)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = UiKit.rounded(p.successSoft, context.dp(8f))
+            setPadding(context.dp(8f), context.dp(3.5f), context.dp(8f), context.dp(3.5f))
+        }
+        profileRow.addView(avatarCircle)
+        profileRow.addView(nameCol)
+        profileRow.addView(connectedPill)
+        googleSignedInCard.addView(profileRow)
+
+        val accountActions = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = context.dp(11f) }
+        }
+        accountActions.addView(
+            UiKit.button(
+                context = context,
+                label = "切换账号",
+                bgColor = p.bgElevated,
+                textColor = p.textPrimary,
+                compact = true,
+                rippleColor = p.ripple,
+            ) {
+                startGoogleNativeSignIn(switchAccount = true)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = context.dp(8f)
+                }
+            },
+        )
+        accountActions.addView(
+            UiKit.button(
+                context = context,
+                label = "退出登录",
+                bgColor = p.dangerSoft,
+                textColor = p.danger,
+                compact = true,
+                rippleColor = p.ripple,
+            ) {
+                GoogleDriveAuthManager.signOutAsync {
+                    if (activity.isFinishing || activity.isDestroyed) return@signOutAsync
+                    refreshSyncUI()
+                    Toast.makeText(context, "已退出 Google 账号", Toast.LENGTH_SHORT).show()
+                }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f)
+            },
+        )
+        googleSignedInCard.addView(accountActions)
+        googleOAuthPanel.addView(googleSignedInCard)
+
+        // Quiet single-line link for SHA-1 setup / non-GMS fallback (hidden inside bottom sheet)
+        googleHintLink = TextView(context).apply {
+            text = "首次配置签名指纹 · 或使用无 GMS 备用登录"
+            setTextColor(p.textMuted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
+            gravity = Gravity.CENTER
+            background = UiKit.clearRipple(context.dp(8f), p.ripple)
+            setPadding(context.dp(8f), context.dp(10f), context.dp(8f), context.dp(4f))
+            setOnClickListener { showGoogleAdvancedSetupSheet(fromError = false) }
+        }
+        googleOAuthPanel.addView(googleHintLink)
+        syncConfigBody.addView(googleOAuthPanel)
 
         gdrivePanel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -462,26 +676,28 @@ class SettingsTabView(
 
         container.addView(syncConfigBody)
 
-        // Auto-save watcher on all inputs
-        listOf(
-            openAiEndpointInput,
-            openAiKeyInput,
-            openAiModelInput,
-            msEndpointInput,
-            msKeyInput,
-            msRegionInput,
-            webDavUrlInput,
-            webDavUserInput,
-            webDavPassInput,
-            webDavPathInput,
-            gistTokenInput,
-            gistIdInput,
-        ).forEach { field ->
+        // Auto-save watcher per input field (avoids rewriting all 14 config keys on every keystroke)
+        val fieldBindings: List<Pair<EditText, (String) -> Unit>> = listOf(
+            openAiEndpointInput to { cfg.openAiEndpoint = it.trim() },
+            openAiKeyInput to { cfg.openAiApiKey = it.trim() },
+            openAiModelInput to { cfg.openAiModel = it.trim() },
+            msEndpointInput to { cfg.microsoftEndpoint = it.trim() },
+            msKeyInput to { cfg.microsoftApiKey = it.trim() },
+            msRegionInput to { cfg.microsoftRegion = it.trim() },
+            webDavUrlInput to { cfg.webdavUrl = it.trim() },
+            webDavUserInput to { cfg.webdavUsername = it.trim() },
+            webDavPassInput to { cfg.webdavPassword = it },
+            webDavPathInput to { cfg.webdavPath = it.trim() },
+            gistTokenInput to { cfg.gistToken = it.trim() },
+            gistIdInput to { cfg.gistId = it.trim() },
+        )
+        for ((field, setter) in fieldBindings) {
             field.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
                 override fun afterTextChanged(s: Editable?) {
-                    saveAllInputs()
+                    if (isSyncingInputs) return
+                    setter(s?.toString().orEmpty())
                     updateBadges()
                 }
             })
@@ -513,6 +729,7 @@ class SettingsTabView(
         Thread {
             val res = ConnectivityTester.testCurrentProvider()
             mainHandler.post {
+                if (activity.isFinishing || activity.isDestroyed) return@post
                 testRow.isEnabled = true
                 testStatusView.text = "立即测试"
                 when (res) {
@@ -546,9 +763,9 @@ class SettingsTabView(
         syncSummaryText.text = "正在连接云端…"
 
         CloudSyncManager.syncAsync(mode) { outcome ->
+            if (activity.isFinishing || activity.isDestroyed) return@syncAsync
             syncNowBtn.isEnabled = true
             syncNowBtn.setButtonLabel("立即双向同步")
-            gistIdInput.setText(PolyglotRuntime.config.gistId)
             refreshState()
             Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
             when (outcome.needsSafPicker) {
@@ -574,12 +791,15 @@ class SettingsTabView(
 
         val provider = cfg.syncProvider
         val syncConfigured = when (provider) {
+            ConfigManager.SYNC_GDRIVE_OAUTH -> GoogleDriveAuthManager.isSignedIn()
             ConfigManager.SYNC_GDRIVE_SAF -> cfg.safBackupUri.isNotBlank()
             ConfigManager.SYNC_GIST -> cfg.gistToken.isNotBlank()
             else -> cfg.webdavUsername.isNotBlank() && cfg.webdavPassword.isNotBlank()
         }
         syncAccountSummary.text = when {
-            provider == ConfigManager.SYNC_GDRIVE_SAF && syncConfigured -> "Google 云盘"
+            provider == ConfigManager.SYNC_GDRIVE_OAUTH && syncConfigured -> "已登录 Google"
+            provider == ConfigManager.SYNC_GDRIVE_OAUTH -> "未登录"
+            provider == ConfigManager.SYNC_GDRIVE_SAF && syncConfigured -> "云盘文件"
             provider == ConfigManager.SYNC_GDRIVE_SAF -> "免配置"
             provider == ConfigManager.SYNC_GIST && syncConfigured -> "Gist"
             provider == ConfigManager.SYNC_WEBDAV && syncConfigured -> "WebDAV"
@@ -604,6 +824,7 @@ class SettingsTabView(
 
     fun refreshState() {
         val cfg = PolyglotRuntime.config
+        syncInputFieldsFromConfig(cfg)
         enabledSwitch.setChecked(cfg.enabled, animate = false)
         providerValueView.text = SettingsOptions.providerLabel(cfg.provider)
         langValueView.text = SettingsOptions.languageLabel(cfg.targetLanguage)
@@ -632,20 +853,72 @@ class SettingsTabView(
         refreshSyncUI()
     }
 
+    private fun syncInputFieldsFromConfig(cfg: ConfigManager) {
+        fun syncField(field: EditText, target: String) {
+            if (!field.hasFocus() && field.text?.toString().orEmpty() != target) {
+                field.setText(target)
+            }
+        }
+        isSyncingInputs = true
+        try {
+            syncField(openAiEndpointInput, cfg.openAiEndpoint)
+            syncField(openAiKeyInput, cfg.openAiApiKey)
+            syncField(openAiModelInput, cfg.openAiModel)
+            syncField(msEndpointInput, cfg.microsoftEndpoint)
+            syncField(msKeyInput, cfg.microsoftApiKey)
+            syncField(msRegionInput, cfg.microsoftRegion)
+            syncField(webDavUrlInput, cfg.webdavUrl)
+            syncField(webDavUserInput, cfg.webdavUsername)
+            syncField(webDavPassInput, cfg.webdavPassword)
+            syncField(webDavPathInput, cfg.webdavPath)
+            syncField(gistTokenInput, cfg.gistToken)
+            syncField(gistIdInput, cfg.gistId)
+        } finally {
+            isSyncingInputs = false
+        }
+    }
+
     private fun refreshSyncUI() {
         val cfg = PolyglotRuntime.config
         val provider = cfg.syncProvider
-        val isGdrive = provider == ConfigManager.SYNC_GDRIVE_SAF
+        val isOAuth = provider == ConfigManager.SYNC_GDRIVE_OAUTH
+        val isGdriveSaf = provider == ConfigManager.SYNC_GDRIVE_SAF
         val isGist = provider == ConfigManager.SYNC_GIST
-        val isWebDav = !isGdrive && !isGist
+        val isWebDav = !isOAuth && !isGdriveSaf && !isGist
 
         syncConfigBody.visibility = if (syncConfigExpanded) View.VISIBLE else View.GONE
         syncChevron.setImageDrawable(
             UiIcons.drawable(context, if (syncConfigExpanded) UiIcons.Icon.CHEVRON_DOWN else UiIcons.Icon.CHEVRON_RIGHT, p.textMuted, 16f, 2f),
         )
-        gdrivePanel.visibility = if (isGdrive) View.VISIBLE else View.GONE
+        googleOAuthPanel.visibility = if (isOAuth) View.VISIBLE else View.GONE
+        gdrivePanel.visibility = if (isGdriveSaf) View.VISIBLE else View.GONE
         webDavPanel.visibility = if (isWebDav) View.VISIBLE else View.GONE
         gistPanel.visibility = if (isGist) View.VISIBLE else View.GONE
+
+        val signedIn = GoogleDriveAuthManager.isSignedIn()
+        val signingIn = GoogleDriveAuthManager.isSignInInProgress()
+
+        googleSignedOutBox.visibility = if (signedIn) View.GONE else View.VISIBLE
+        googleSignedInCard.visibility = if (signedIn) View.VISIBLE else View.GONE
+
+        googleOneTapLabel.text = when {
+            signingIn -> "正在连接 Google 账号…"
+            else -> "使用 Google 账号一键登录"
+        }
+
+        if (signedIn) {
+            val name = cfg.googleAccountName.trim()
+            val email = cfg.googleAccountEmail.trim()
+            val initialSrc = name.ifBlank { email }.ifBlank { "G" }
+            googleAvatarText.text = initialSrc.first().uppercaseChar().toString()
+            googleDisplayNameText.text = name.ifBlank { email.substringBefore('@').ifBlank { "Google 账号" } }
+            googleEmailText.text = email.ifBlank { "Google Drive 专属云盘空间" }
+        }
+        googleHintLink.text = if (signedIn) {
+            "管理签名指纹 / 备用登录方式"
+        } else {
+            "首次配置签名指纹 · 或使用无 GMS 备用登录"
+        }
 
         gdriveFileStatusView.text = if (cfg.safBackupUri.isNotBlank()) {
             val name = cfg.safBackupName.ifBlank { CloudSyncManager.SAF_DEFAULT_FILENAME }
@@ -662,11 +935,146 @@ class SettingsTabView(
             tv.setTextColor(if (active) p.textPrimary else p.textSecondary)
             tv.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         }
-        styleSeg(gdriveSeg, isGdrive)
+        styleSeg(googleOAuthSeg, isOAuth)
+        styleSeg(gdriveSeg, isGdriveSaf)
         styleSeg(webDavSeg, isWebDav)
         styleSeg(gistSeg, isGist)
 
         updateBadges()
+    }
+
+    private fun startGoogleNativeSignIn(switchAccount: Boolean) {
+        saveAllInputs()
+        GoogleDriveAuthManager.startNativeSignIn(activity, switchAccount = switchAccount) { outcome ->
+            if (activity.isFinishing || activity.isDestroyed) return@startNativeSignIn
+            refreshSyncUI()
+            if (outcome.needsSha1Setup) {
+                showGoogleAdvancedSetupSheet(fromError = true)
+            } else if (!outcome.canceled) {
+                Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
+            }
+        }
+        refreshSyncUI()
+    }
+
+    private fun showGoogleAdvancedSetupSheet(fromError: Boolean) {
+        val cfg = PolyglotRuntime.config
+        val pkgName = context.packageName
+        val sha1 = GoogleDriveAuthManager.currentApkSha1(context).ifBlank { "（无法读取签名证书）" }
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+
+        UiKit.showBottomSheet(activity, p = p) { dialog, box ->
+            val header = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(TextView(activity).apply {
+                    text = if (fromError) "开启原生 Google 一键登录" else "Google 登录配置与备用方案"
+                    setTextColor(p.textPrimary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                addView(
+                    UiKit.iconCircleButton(activity, UiIcons.Icon.CLOSE, p.textSecondary, p.bgElevated, 34f, 15f, p.ripple) {
+                        dialog.dismiss()
+                    },
+                )
+            }
+            box.addView(header)
+
+            box.addView(TextView(activity).apply {
+                text = "安卓原生一键登录通过包名 + SHA-1 证书认证，无需在 App 内填写任何密钥。首次使用只需在 Google Cloud Console 登记一次（免费、约 1 分钟）：\n1. 开启 Google Drive API，并在 OAuth 同意屏幕把自己的 Gmail 加为测试用户\n2. 创建「Android」类型 OAuth 客户端，填入下方包名与 SHA-1 即可生效"
+                setTextColor(p.textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.6f)
+                setLineSpacing(0f, 1.3f)
+                setPadding(0, context.dp(8f), 0, context.dp(10f))
+            })
+
+            val infoCard = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = UiKit.rounded(p.bgInput, context.dp(13f), p.strokeSubtle, context.dp(1f))
+                setPadding(context.dp(13f), context.dp(10f), context.dp(13f), context.dp(10f))
+            }
+            infoCard.addView(TextView(activity).apply {
+                text = "包名：$pkgName"
+                setTextColor(p.textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.MONOSPACE
+            })
+            infoCard.addView(TextView(activity).apply {
+                text = "SHA-1：$sha1"
+                setTextColor(p.accentText)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
+                typeface = Typeface.MONOSPACE
+                setPadding(0, context.dp(5f), 0, 0)
+            })
+            box.addView(infoCard)
+
+            val shaBtnRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = context.dp(10f)
+                }
+            }
+            shaBtnRow.addView(
+                UiKit.button(activity, "复制 SHA-1", p.accent, p.accentOnFill, icon = UiIcons.Icon.CLIPBOARD, compact = true, rippleColor = p.ripple) {
+                    cm?.setPrimaryClip(ClipData.newPlainText("PolySub SHA-1", sha1))
+                    Toast.makeText(context, "已复制当前安装包 SHA-1", Toast.LENGTH_SHORT).show()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = context.dp(8f)
+                    }
+                },
+            )
+            shaBtnRow.addView(
+                UiKit.button(activity, "打开控制台", p.bgElevated, p.textPrimary, icon = UiIcons.Icon.EXTERNAL, compact = true, rippleColor = p.ripple) {
+                    runCatching {
+                        activity.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse("https://console.cloud.google.com/apis/credentials")),
+                        )
+                    }
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                },
+            )
+            box.addView(shaBtnRow)
+
+            box.addView(UiKit.divider(activity, verticalMarginDp = 16f, p = p))
+
+            box.addView(TextView(activity).apply {
+                text = "无 Google Play 服务设备（浏览器备用登录）"
+                setTextColor(p.textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            box.addView(UiKit.fieldLabel(activity, "桌面应用 OAuth Client ID", p))
+            val cidInput = UiKit.inputField(activity, "xxxx.apps.googleusercontent.com", cfg.googleOAuthClientId, p = p)
+            box.addView(cidInput)
+
+            box.addView(UiKit.fieldLabel(activity, "Client Secret（选填）", p))
+            val csInput = UiKit.inputField(activity, "GOCSPX-...", cfg.googleOAuthClientSecret, isPassword = true, p = p)
+            box.addView(csInput)
+
+            box.addView(
+                UiKit.button(activity, "通过浏览器登录", p.bgElevated, p.accentText, compact = true, rippleColor = p.ripple) {
+                    cfg.googleOAuthClientId = cidInput.text?.toString()?.trim().orEmpty()
+                    cfg.googleOAuthClientSecret = csInput.text?.toString()?.trim().orEmpty()
+                    dialog.dismiss()
+                    GoogleDriveAuthManager.startBrowserSignIn(activity) { outcome ->
+                        if (activity.isFinishing || activity.isDestroyed) return@startBrowserSignIn
+                        refreshSyncUI()
+                        if (!outcome.canceled) {
+                            Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    refreshSyncUI()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = context.dp(12f)
+                    }
+                },
+            )
+        }
     }
 
     private fun selectorRow(title: String, value: String, onClick: () -> Unit): Pair<LinearLayout, TextView> {

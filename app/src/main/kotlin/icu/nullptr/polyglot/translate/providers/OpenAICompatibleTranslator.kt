@@ -13,7 +13,7 @@ import java.net.URL
 object OpenAICompatibleTranslator : Translator {
     const val DEFAULT_ENDPOINT = "https://api.openai.com/v1/chat/completions"
     const val DEFAULT_MODEL = "gpt-4o-mini"
-    val THINK_BLOCK = Regex("^<think>[\\s\\S]*?</think>")
+    val THINK_BLOCK = Regex("^\\s*<think>[\\s\\S]*?</think>\\s*")
 
     override fun translate(request: TranslationRequest): TranslationResult =
         TranslationResult(
@@ -107,12 +107,24 @@ object OpenAICompatibleTranslator : Translator {
     }
 
     private fun parseTranslation(body: String): String {
-        val content = JsonParser.parseString(body)
+        val choices = JsonParser.parseString(body)
             .asJsonObject["choices"]
-            .asJsonArray[0]
-            .asJsonObject["message"]
-            .asJsonObject["content"]
-            .asString
+            ?.takeIf { it.isJsonArray }
+            ?.asJsonArray
+            ?: throw IllegalStateException("OpenAI-compatible response missing choices")
+        if (choices.size() == 0) {
+            throw IllegalStateException("OpenAI-compatible response returned empty choices")
+        }
+        val content = choices[0]
+            ?.takeIf { it.isJsonObject }
+            ?.asJsonObject
+            ?.get("message")
+            ?.takeIf { it.isJsonObject }
+            ?.asJsonObject
+            ?.get("content")
+            ?.takeIf { !it.isJsonNull && it.isJsonPrimitive }
+            ?.asString
+            ?: throw IllegalStateException("OpenAI-compatible response returned empty message content")
         return content.replace(THINK_BLOCK, "").trim()
     }
 

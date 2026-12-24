@@ -9,6 +9,15 @@
 -keep class icu.nullptr.polyglot.vocab.VocabEntry {
     *;
 }
+-keep class icu.nullptr.polyglot.vocab.VocabTestEngine$TestHistoryItem {
+    *;
+}
+-keep class icu.nullptr.polyglot.vocab.WordStatsRepository$* {
+    *;
+}
+-keep class icu.nullptr.polyglot.vocab.TvShowPackCatalogManager$* {
+    *;
+}
 -assumenosideeffects class icu.nullptr.polyglot.util.LoggerKt {
     public static void logV(...);
     public static void logD(...);

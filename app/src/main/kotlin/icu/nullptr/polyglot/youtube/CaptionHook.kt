@@ -29,8 +29,9 @@ import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.core.PolyglotRuntime
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.translate.TranslationManager
-import icu.nullptr.polyglot.util.deoptimizeCallers
+import icu.nullptr.polyglot.util.DexKitSession
 import icu.nullptr.polyglot.util.hook
+import icu.nullptr.polyglot.vocab.SubtitleCorpusAnalyzer
 import icu.nullptr.polyglot.util.hookAfter
 import icu.nullptr.polyglot.util.hookBefore
 import icu.nullptr.polyglot.util.logD
@@ -81,7 +82,7 @@ object CaptionHook : BaseHook {
     @Volatile
     private var lastLookaheadScheduleMs = 0L
 
-    override fun install(dexkit: DexKitBridge): Int {
+    override fun install(dexkit: DexKitSession): Int {
         var installed = 0
 
         lastObservedProvider = PolyglotRuntime.config.provider
@@ -122,6 +123,9 @@ object CaptionHook : BaseHook {
     }
 
     fun formatCaption(original: CharSequence?, forYouTubeOverlay: Boolean = true): CharSequence {
+        if (!PolyglotRuntime.config.enabled) {
+            return original ?: ""
+        }
         val translated = session.translationFor(original?.toString())
         return BilingualFormatter.format(original, translated, session, forYouTubeOverlay = forYouTubeOverlay)
     }
@@ -160,10 +164,17 @@ object CaptionHook : BaseHook {
     }
 
     fun onHostVideoChanged(source: String) {
+        MediaSessionHook.setLoopCue(null)
+        if (PolyglotRuntime.config.wordStatsRecordingEnabled) {
+            PolyglotRuntime.wordStats.flushHostPendingAsync(clearVideoTitle = true)
+        }
+        if (source == "media_metadata" && session.wasTimelineSwitchedRecently()) {
+            logD(name, "Skipping $source timeline reset because new video timeline already loaded")
+            return
+        }
         logI(name, "Resetting video caption timeline due to $source")
         TranslationManager.cancelPendingAndBumpGeneration()
         session.resetVideoTimeline()
-        MediaSessionHook.setLoopCue(null)
         synchronized(rendererStates) {
             rendererStates.clear()
             pendingAsrRunnables.values.forEach { mainHandler.removeCallbacks(it) }
@@ -228,23 +239,27 @@ object CaptionHook : BaseHook {
             }
             if (snapshot.isEmpty()) return@post
 
+            val enabled = PolyglotRuntime.config.enabled
             for ((renderer, state) in snapshot) {
                 if (state.normalizedText.isEmpty()) continue
-                val replacement = formatCaption(state.normalizedText)
+                val replacement: CharSequence = if (enabled) {
+                    formatCaption(state.normalizedText)
+                } else {
+                    state.normalizedText
+                }
                 invokeRenderer(renderer, state.method, replacement, source, state.normalizedText.length)
             }
         }
     }
 
-    private fun installTimelineBuildHook(dexkit: DexKitBridge): Boolean {
-        val methodData = dexkit.findCaptionTimelineBuildMethod() ?: run {
+    private fun installTimelineBuildHook(dexkit: DexKitSession): Boolean {
+        val resolved = dexkit.resolveMethod("caption.timeline_build") { bridge ->
+            bridge.findCaptionTimelineBuildMethod()
+        } ?: run {
             logW(name, "Caption timeline builder not found")
             return false
         }
-        val method = runCatching { methodData.toMethod() }.getOrNull() ?: run {
-            logW(name, "Caption timeline builder method unresolved: ${methodData.descriptor}")
-            return false
-        }
+        val method = resolved.method
 
         tryHook(method, "caption timeline builder") { chain ->
             val result = chain.proceed()
@@ -257,34 +272,31 @@ object CaptionHook : BaseHook {
             result
         } ?: return false
 
-        val deoptimized = methodData.deoptimizeCallers(name)
+        val deoptimized = resolved.deoptimizeCallers(name)
         logD(name, "Hooked caption timeline builder: ${method.shortName()} (deoptimized $deoptimized caller(s))")
         return true
     }
 
-    private fun installRenderTextHooks(dexkit: DexKitBridge): Boolean {
+    private fun installRenderTextHooks(dexkit: DexKitSession): Boolean {
         installSubtitleWindowHook(dexkit)
 
-        val candidates = dexkit.findCaptionRenderTextMethods()
-            .mapNotNull { methodData ->
-                runCatching { methodData to methodData.toMethod() }.getOrNull()
-            }
-            .filter { (_, method) ->
+        val candidates = dexkit.resolveMethods(
+            key = "caption.render_text",
+            filter = { method ->
                 View::class.java.isAssignableFrom(method.declaringClass) &&
                     method.declaringClass.hasInstanceFieldAssignableTo(Editable::class.java)
-            }
-            .distinctBy { (_, method) -> method.stableId() }
+            },
+        ) { bridge ->
+            bridge.findCaptionRenderTextMethods()
+        }
 
         var installed = 0
-        for ((methodData, method) in candidates) {
+        for (resolved in candidates) {
+            val method = resolved.method
             installDrawSpanGuardianIfNeeded(method.declaringClass)
 
             tryHook(method, "caption renderer") { chain ->
                 if (applyingTranslatedText.get() == true) {
-                    return@tryHook chain.proceed()
-                }
-
-                if (!module.config.enabled) {
                     return@tryHook chain.proceed()
                 }
 
@@ -301,6 +313,17 @@ object CaptionHook : BaseHook {
                 // to compute child widths/heights and window bounds. Format its text identically so the
                 // window measures exact bilingual height/width, without polluting rendererStates or stats!
                 val isDetachedScratch = (thisObject as? View)?.parent == null
+                if (!module.config.enabled) {
+                    if (!isDetachedScratch) {
+                        if (normalizedOriginal.isEmpty()) {
+                            clearRendererState(thisObject)
+                        } else {
+                            rememberRendererState(thisObject, method, normalizedOriginal, null)
+                        }
+                        (thisObject as? View)?.let { applySubtitleBackgroundStyle(it) }
+                    }
+                    return@tryHook chain.proceed()
+                }
                 if (isDetachedScratch) {
                     if (normalizedOriginal.isEmpty()) {
                         return@tryHook chain.proceed()
@@ -333,6 +356,22 @@ object CaptionHook : BaseHook {
                     }
                 }
 
+                // Optional opt-in video word frequency tracking (default OFF to save RAM/IPC)
+                if (PolyglotRuntime.config.wordStatsRecordingEnabled &&
+                    !BilingualFormatter.isNonSpeechCue(normalizedOriginal)
+                ) {
+                    val deltaText = session.extractNewTextForWordStats(normalizedOriginal)
+                    if (deltaText.isNotEmpty()) {
+                        val lemmas = SubtitleCorpusAnalyzer.extractCueLemmas(deltaText)
+                        if (lemmas.isNotEmpty()) {
+                            PolyglotRuntime.wordStats.recordHostCueWords(
+                                lemmas = lemmas,
+                                videoTitle = MediaSessionHook.currentVideoTitle(),
+                            )
+                        }
+                    }
+                }
+
                 // Trigger on-demand translation if missing + slide lookahead window forward
                 ensureRenderedLineTranslationRequested(thisObject, normalizedOriginal)
                 scheduleLookaheadWindow(force = false, source = "render_tick")
@@ -352,7 +391,7 @@ object CaptionHook : BaseHook {
                 }
             } ?: continue
 
-            val deoptimized = methodData.deoptimizeCallers(name)
+            val deoptimized = resolved.deoptimizeCallers(name)
             logD(name, "Hooked caption renderer: ${method.shortName()} (deoptimized $deoptimized caller(s))")
             installed++
         }
@@ -375,38 +414,40 @@ object CaptionHook : BaseHook {
      * 3. The scratch `aucd` measures the exact same bilingual string, eliminating bottom-line clipping
      *    on rolling/ASR/60-Minutes captions.
      */
-    private fun installSubtitleWindowHook(dexkit: DexKitBridge) {
-        val methodData = runCatching {
-            dexkit.findMethod {
-                searchPackages("com.google.android.libraries.youtube.player.subtitles.ui")
-                matcher {
-                    declaredClass(SUBTITLE_WINDOW_VIEW_CLASS)
-                    returnType("void")
-                    paramCount(1)
+    private fun installSubtitleWindowHook(dexkit: DexKitSession) {
+        val resolved = dexkit.resolveMethod("caption.subtitle_window_update") { bridge ->
+            runCatching {
+                bridge.findMethod {
+                    searchPackages("com.google.android.libraries.youtube.player.subtitles.ui")
+                    matcher {
+                        declaredClass(SUBTITLE_WINDOW_VIEW_CLASS)
+                        returnType("void")
+                        paramCount(1)
+                    }
+                }.firstOrNull { md ->
+                    val pt = md.paramTypeNames.firstOrNull().orEmpty()
+                    md.isMethod &&
+                        !Modifier.isStatic(md.modifiers) &&
+                        !Modifier.isAbstract(md.modifiers) &&
+                        pt.isNotEmpty() &&
+                        pt !in PRIMITIVE_TYPES &&
+                        !pt.startsWith("android.") &&
+                        !pt.startsWith("java.")
                 }
-            }.firstOrNull { md ->
-                val pt = md.paramTypeNames.firstOrNull().orEmpty()
-                md.isMethod &&
-                    !Modifier.isStatic(md.modifiers) &&
-                    !Modifier.isAbstract(md.modifiers) &&
-                    pt.isNotEmpty() &&
-                    pt !in PRIMITIVE_TYPES &&
-                    !pt.startsWith("android.") &&
-                    !pt.startsWith("java.")
-            }
-        }.getOrNull() ?: run {
+            }.getOrNull()
+        } ?: run {
             logW(name, "SubtitleWindowView snapshot update method not found")
             return
         }
 
-        val method = runCatching { methodData.toMethod() }.getOrNull() ?: return
+        val method = resolved.method
         runCatching {
             hookAfter(method) { chain, _ ->
                 if (!module.config.enabled) return@hookAfter
                 val windowView = chain.thisObject ?: return@hookAfter
                 unifySubtitleWindowLines(windowView)
             }
-            val deopt = methodData.deoptimizeCallers(name)
+            val deopt = resolved.deoptimizeCallers(name)
             logI(name, "Hooked SubtitleWindowView snapshot updater: ${method.shortName()} (deoptimized $deopt caller(s))")
         }.onFailure { e ->
             logW(name, "Unable to hook SubtitleWindowView snapshot updater", e)
@@ -673,7 +714,17 @@ object CaptionHook : BaseHook {
             }
 
             val existingColors = editable.getSpans(0, editable.length, SubtitleColorSpan::class.java)
-            if (existingColors.size != colorSpans.size) {
+            val colorsMatch = existingColors.size == colorSpans.size &&
+                colorSpans.all { cs ->
+                    val s = spanned.getSpanStart(cs)
+                    val e = spanned.getSpanEnd(cs)
+                    existingColors.any { ex ->
+                        ex.color == cs.color &&
+                            editable.getSpanStart(ex) == s &&
+                            editable.getSpanEnd(ex) == e
+                    }
+                }
+            if (!colorsMatch) {
                 for (old in existingColors) {
                     runCatching { editable.removeSpan(old) }
                 }
@@ -800,17 +851,14 @@ object CaptionHook : BaseHook {
         }
     }
 
-    private fun installCaptionLanguageHooks(dexkit: DexKitBridge): Boolean {
-        val trackClassName = dexkit.findCaptionTrackClassName() ?: run {
-            logW(name, "Caption track class not found")
-            return false
-        }
-
-        val candidates = dexkit.findCaptionTrackStateMethods(trackClassName)
-            .mapNotNull { methodData ->
-                runCatching { methodData to methodData.toMethod() }.getOrNull()
+    private fun installCaptionLanguageHooks(dexkit: DexKitSession): Boolean {
+        val candidates = dexkit.resolveMethods("caption.track_state") { bridge ->
+            val trackClassName = bridge.findCaptionTrackClassName() ?: run {
+                logW(name, "Caption track class not found")
+                return@resolveMethods emptyList()
             }
-            .distinctBy { (_, method) -> method.stableId() }
+            bridge.findCaptionTrackStateMethods(trackClassName)
+        }
 
         if (candidates.isEmpty()) {
             logW(name, "Caption language methods not found")
@@ -818,13 +866,14 @@ object CaptionHook : BaseHook {
         }
 
         var installed = 0
-        for ((methodData, method) in candidates) {
+        for (resolved in candidates) {
+            val method = resolved.method
             tryHook(method, "caption language tracker") { chain ->
                 observeCaptionTrack(chain.getArg(0), "${method.shortName()} arg0")
                 chain.proceed()
             } ?: continue
 
-            methodData.deoptimizeCallers(name)
+            resolved.deoptimizeCallers(name)
             installed++
         }
 
@@ -832,19 +881,20 @@ object CaptionHook : BaseHook {
         return installed > 0
     }
 
-    private fun installOverlayUpdateHooks(dexkit: DexKitBridge): Boolean {
-        val candidates = dexkit.findCaptionOverlayUpdateMethods()
-            .mapNotNull { methodData ->
-                runCatching { methodData to methodData.toMethod() }.getOrNull()
-            }
-            .filter { (_, method) ->
+    private fun installOverlayUpdateHooks(dexkit: DexKitSession): Boolean {
+        val candidates = dexkit.resolveMethods(
+            key = "caption.overlay_update",
+            filter = { method ->
                 View::class.java.isAssignableFrom(method.declaringClass) &&
                     method.declaringClass.hasInstanceFieldAssignableTo(SparseArray::class.java)
-            }
-            .distinctBy { (_, method) -> method.stableId() }
+            },
+        ) { bridge ->
+            bridge.findCaptionOverlayUpdateMethods()
+        }
 
         var installed = 0
-        for ((methodData, method) in candidates) {
+        for (resolved in candidates) {
+            val method = resolved.method
             tryHook(method, "caption overlay update") { chain ->
                 if (module.config.enabled) {
                     val activeCues = extractOverlayCueList(chain.getArg(0))
@@ -863,7 +913,7 @@ object CaptionHook : BaseHook {
                 chain.proceed()
             } ?: continue
 
-            val deoptimized = methodData.deoptimizeCallers(name)
+            val deoptimized = resolved.deoptimizeCallers(name)
             logD(name, "Hooked caption overlay update: ${method.shortName()} (deoptimized $deoptimized caller(s))")
             installed++
         }
@@ -1064,6 +1114,9 @@ object CaptionHook : BaseHook {
         val update = CaptionLanguageState.observeCaptionTrack(track, source)
         if (!update.languageChanged && !update.trackChanged) return
 
+        if (PolyglotRuntime.config.wordStatsRecordingEnabled) {
+            PolyglotRuntime.wordStats.flushHostPendingAsync(clearVideoTitle = false)
+        }
         TranslationManager.cancelPendingAndBumpGeneration()
         if (update.languageChanged) {
             session.clear()
@@ -1171,7 +1224,11 @@ object CaptionHook : BaseHook {
         runCatching {
             applyingTranslatedText.set(true)
             method.invoke(renderer, text)
-            enforceSpansOnRenderer(renderer, text)
+            if (PolyglotRuntime.config.enabled) {
+                enforceSpansOnRenderer(renderer, text)
+            } else {
+                clearCustomSpansOnRenderer(renderer)
+            }
             // Trigger parent SubtitleWindowView.onMeasure() so the window expands to the new bilingual height/width
             (renderer as? View)?.parent?.let { p ->
                 p.requestLayout()
@@ -1185,6 +1242,25 @@ object CaptionHook : BaseHook {
             logW(name, "Unable to refresh visible caption", e)
         }.also {
             applyingTranslatedText.set(false)
+        }
+    }
+
+    private fun clearCustomSpansOnRenderer(renderer: Any) {
+        val fields = editableFieldsFor(renderer.javaClass)
+        for (field in fields) {
+            val editable = runCatching { field.get(renderer) as? Spannable }.getOrNull() ?: continue
+            for (span in editable.getSpans(0, editable.length, SubtitleColorSpan::class.java)) {
+                runCatching { editable.removeSpan(span) }
+            }
+            for (span in editable.getSpans(0, editable.length, OriginalSentenceSpan::class.java)) {
+                runCatching { editable.removeSpan(span) }
+            }
+            for (span in editable.getSpans(0, editable.length, VocabMatchSpan::class.java)) {
+                runCatching { editable.removeSpan(span) }
+            }
+            for (span in editable.getSpans(0, editable.length, MaskedTranslationSpan::class.java)) {
+                runCatching { editable.removeSpan(span) }
+            }
         }
     }
 

@@ -11,6 +11,38 @@ object UniversalVocabImporter {
         val entries: List<VocabEntry>,
     )
 
+    data class ArchiveExtrasPayload(
+        val wordStatsJson: String? = null,
+        val vocabTestHistoryJson: String? = null,
+    )
+
+    data class ArchiveRestoreSummary(
+        val mergedYoutubeWords: Int = 0,
+        val mergedTvShows: Int = 0,
+        val mergedTestHistory: Int = 0,
+    ) {
+        fun hasAnyRestored(): Boolean =
+            mergedYoutubeWords > 0 || mergedTvShows > 0 || mergedTestHistory > 0
+
+        fun formatSuffix(): String {
+            val parts = buildList {
+                if (mergedTvShows > 0) add("剧集词频 $mergedTvShows 部")
+                if (mergedYoutubeWords > 0) add("视频词频 $mergedYoutubeWords 词")
+                if (mergedTestHistory > 0) add("测验记录 $mergedTestHistory 条")
+            }
+            return if (parts.isEmpty()) "" else "（另恢复：${parts.joinToString("、")}）"
+        }
+    }
+
+    private val YT_URL_ID_REGEX = Regex(
+        "(?:[?&]v=|youtu\\.be/|youtube\\.com/(?:shorts|live|embed)/)([A-Za-z0-9_-]{11})",
+        RegexOption.IGNORE_CASE,
+    )
+    private val YT_URL_TIME_REGEX = Regex(
+        "[?&](?:t|start)=(?:(\\d+)h)?(?:(\\d+)m)?(\\d+)s?\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val HTML_TAG_REGEX = Regex("<[^>]+>")
     private val ANKI_SOUND_REGEX = Regex("\\[sound:[^\\]]+]")
     private val LEADING_BULLET_REGEX = Regex("^\\s*(?:[-*•]|\\d+[.)、])\\s*")
@@ -130,6 +162,42 @@ object UniversalVocabImporter {
                     val encounters = obj.get("encounters")?.takeIf { it.isJsonPrimitive }?.let {
                         runCatching { it.asInt }.getOrDefault(0)
                     } ?: 0
+                    val proficiency = obj.get("proficiency")?.takeIf { it.isJsonPrimitive }?.let {
+                        runCatching { it.asInt }.getOrDefault(if (mastered) 100 else 0)
+                    } ?: if (mastered) 100 else 0
+                    val reviewCount = obj.get("reviewCount")?.takeIf { it.isJsonPrimitive }?.let {
+                        runCatching { it.asInt }.getOrDefault(0)
+                    } ?: 0
+                    val lapseCount = obj.get("lapseCount")?.takeIf { it.isJsonPrimitive }?.let {
+                        runCatching { it.asInt }.getOrDefault(0)
+                    } ?: 0
+                    val easeFactor = obj.get("easeFactor")?.takeIf { it.isJsonPrimitive }?.let {
+                        runCatching { it.asFloat }.getOrDefault(2.5f)
+                    } ?: 2.5f
+                    val intervalDays = obj.get("intervalDays")?.takeIf { it.isJsonPrimitive }?.let {
+                        runCatching { it.asInt }.getOrDefault(0)
+                    } ?: 0
+                    val nextReviewAt = obj.get("nextReviewAt")?.takeIf { it.isJsonPrimitive }?.let {
+                        runCatching { it.asLong }.getOrDefault(0L)
+                    } ?: 0L
+                    val lastReviewedAt = obj.get("lastReviewedAt")?.takeIf { it.isJsonPrimitive }?.let {
+                        runCatching { it.asLong }.getOrDefault(0L)
+                    } ?: 0L
+                    var videoId = obj.firstString("videoId", "video_id")
+                    val videoTitle = cleanCell(obj.firstString("videoTitle", "video_title"))
+                    var videoTimestampMs = obj.get("videoTimestampMs")?.takeIf { it.isJsonPrimitive }?.let {
+                        runCatching { it.asLong }.getOrDefault(0L)
+                    } ?: obj.get("video_timestamp_ms")?.takeIf { it.isJsonPrimitive }?.let {
+                        runCatching { it.asLong }.getOrDefault(0L)
+                    } ?: 0L
+                    if (videoId.isBlank()) {
+                        val rawJumpUrl = obj.firstString("videoUrl", "video_url", "url")
+                        if (rawJumpUrl.isNotBlank()) {
+                            val (parsedVid, parsedTs) = parseYouTubeJumpUrl(rawJumpUrl)
+                            if (parsedVid.isNotBlank()) videoId = parsedVid
+                            if (videoTimestampMs <= 0L && parsedTs > 0L) videoTimestampMs = parsedTs
+                        }
+                    }
                     val deleted = obj.get("deleted")?.takeIf { it.isJsonPrimitive }?.let {
                         runCatching { it.asBoolean }.getOrDefault(false)
                     } ?: false
@@ -144,6 +212,16 @@ object UniversalVocabImporter {
                         tags = tags,
                         mastered = mastered,
                         encounters = encounters,
+                        proficiency = if (mastered) 100 else proficiency.coerceIn(0, 100),
+                        reviewCount = reviewCount.coerceAtLeast(0),
+                        lapseCount = lapseCount.coerceAtLeast(0),
+                        easeFactor = if (easeFactor in 1.3f..3.0f) easeFactor else 2.5f,
+                        intervalDays = intervalDays.coerceAtLeast(0),
+                        nextReviewAt = nextReviewAt.coerceAtLeast(0L),
+                        lastReviewedAt = lastReviewedAt.coerceAtLeast(0L),
+                        videoId = videoId,
+                        videoTitle = videoTitle,
+                        videoTimestampMs = videoTimestampMs.coerceAtLeast(0L),
                         addedAt = obj.get("addedAt")?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asLong }.getOrNull() } ?: now,
                         updatedAt = now,
                     )
@@ -281,7 +359,18 @@ object UniversalVocabImporter {
         var meaningCol = -1
         var phoneticCol = -1
         var sentenceCol = -1
+        var sentenceTransCol = -1
         var tagCol = -1
+        var proficiencyCol = -1
+        var masteredCol = -1
+        var encountersCol = -1
+        var reviewCountCol = -1
+        var intervalDaysCol = -1
+        var nextReviewAtCol = -1
+        var videoIdCol = -1
+        var videoTitleCol = -1
+        var videoTsCol = -1
+        var videoUrlCol = -1
 
         val hasHeader = firstRow.any { cell ->
             val lower = cell.lowercase()
@@ -300,10 +389,32 @@ object UniversalVocabImporter {
                         if (meaningCol < 0) meaningCol = index
                     "phonetic", "ipa", "pronunciation", "symbol", "音标", "发音" ->
                         if (phoneticCol < 0) phoneticCol = index
-                    "example", "sentence", "context", "例句", "原句", "语境" ->
+                    "example", "sentence", "context", "context_sentence", "例句", "原句", "语境" ->
                         if (sentenceCol < 0) sentenceCol = index
+                    "context_translation", "sentence_translation", "例句翻译", "原句翻译" ->
+                        if (sentenceTransCol < 0) sentenceTransCol = index
                     "tag", "tags", "group", "book", "标签", "分组", "词书" ->
                         if (tagCol < 0) tagCol = index
+                    "proficiency", "熟练度" ->
+                        if (proficiencyCol < 0) proficiencyCol = index
+                    "mastered", "已掌握" ->
+                        if (masteredCol < 0) masteredCol = index
+                    "encounters", "count", "出现次数" ->
+                        if (encountersCol < 0) encountersCol = index
+                    "review_count", "reviews", "复习次数" ->
+                        if (reviewCountCol < 0) reviewCountCol = index
+                    "interval_days", "interval", "间隔天数" ->
+                        if (intervalDaysCol < 0) intervalDaysCol = index
+                    "next_review_at", "下次复习" ->
+                        if (nextReviewAtCol < 0) nextReviewAtCol = index
+                    "video_id", "videoid" ->
+                        if (videoIdCol < 0) videoIdCol = index
+                    "video_title", "videotitle", "视频标题" ->
+                        if (videoTitleCol < 0) videoTitleCol = index
+                    "video_timestamp_ms", "timestamp_ms" ->
+                        if (videoTsCol < 0) videoTsCol = index
+                    "video_url", "url", "原片链接" ->
+                        if (videoUrlCol < 0) videoUrlCol = index
                 }
             }
         }
@@ -322,6 +433,21 @@ object UniversalVocabImporter {
             } ?: 0
         }
 
+        val reservedCols = setOf(
+            sentenceCol,
+            sentenceTransCol,
+            tagCol,
+            proficiencyCol,
+            masteredCol,
+            encountersCol,
+            reviewCountCol,
+            intervalDaysCol,
+            nextReviewAtCol,
+            videoIdCol,
+            videoTitleCol,
+            videoTsCol,
+            videoUrlCol,
+        )
         val now = System.currentTimeMillis()
         val entries = ArrayList<VocabEntry>()
         for (row in dataRows) {
@@ -337,11 +463,55 @@ object UniversalVocabImporter {
             var phonetic = if (phoneticCol >= 0) row.getOrNull(phoneticCol).orEmpty() else inlinePhon
             var meaning = if (meaningCol >= 0) row.getOrNull(meaningCol).orEmpty() else inlineRest
             val sentence = if (sentenceCol >= 0) row.getOrNull(sentenceCol).orEmpty() else ""
+            val sentenceTrans = if (sentenceTransCol >= 0) row.getOrNull(sentenceTransCol).orEmpty() else ""
             val tag = (if (tagCol >= 0) row.getOrNull(tagCol).orEmpty() else "").ifBlank { defaultTag }
+            val masteredRaw = if (masteredCol >= 0) row.getOrNull(masteredCol).orEmpty().trim().lowercase() else ""
+            val mastered = masteredRaw in setOf("true", "1", "yes", "是", "已掌握")
+            val rawProficiency = if (proficiencyCol >= 0) {
+                row.getOrNull(proficiencyCol).orEmpty().trim().removeSuffix("%").toIntOrNull()
+            } else {
+                null
+            }
+            val proficiency = if (mastered) 100 else (rawProficiency ?: 0).coerceIn(0, 100)
+            val encounters = if (encountersCol >= 0) {
+                (row.getOrNull(encountersCol).orEmpty().trim().toIntOrNull() ?: 1).coerceAtLeast(1)
+            } else {
+                1
+            }
+            val reviewCount = if (reviewCountCol >= 0) {
+                (row.getOrNull(reviewCountCol).orEmpty().trim().toIntOrNull() ?: 0).coerceAtLeast(0)
+            } else {
+                0
+            }
+            val intervalDays = if (intervalDaysCol >= 0) {
+                (row.getOrNull(intervalDaysCol).orEmpty().trim().toIntOrNull() ?: 0).coerceAtLeast(0)
+            } else {
+                0
+            }
+            val nextReviewAt = if (nextReviewAtCol >= 0) {
+                (row.getOrNull(nextReviewAtCol).orEmpty().trim().toLongOrNull() ?: 0L).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            var videoId = if (videoIdCol >= 0) row.getOrNull(videoIdCol).orEmpty().trim() else ""
+            val videoTitle = if (videoTitleCol >= 0) row.getOrNull(videoTitleCol).orEmpty().trim() else ""
+            var videoTimestampMs = if (videoTsCol >= 0) {
+                (row.getOrNull(videoTsCol).orEmpty().trim().toLongOrNull() ?: 0L).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            if (videoId.isBlank() && videoUrlCol >= 0) {
+                val rawJumpUrl = row.getOrNull(videoUrlCol).orEmpty().trim()
+                if (rawJumpUrl.isNotBlank()) {
+                    val (parsedVid, parsedTs) = parseYouTubeJumpUrl(rawJumpUrl)
+                    if (parsedVid.isNotBlank()) videoId = parsedVid
+                    if (videoTimestampMs <= 0L && parsedTs > 0L) videoTimestampMs = parsedTs
+                }
+            }
 
             if (phonetic.isBlank() || meaning.isBlank()) {
                 for ((idx, cell) in otherCols) {
-                    if (idx == sentenceCol || idx == tagCol) continue
+                    if (idx in reservedCols) continue
                     if (phonetic.isBlank() && looksLikePhonetic(cell)) {
                         phonetic = cell
                     } else if (meaning.isBlank() && !cell.all { it.isDigit() }) {
@@ -355,7 +525,17 @@ object UniversalVocabImporter {
                 phonetic = phonetic.trim(),
                 meaning = meaning.trim(),
                 contextSentence = sentence.trim(),
+                contextTranslation = sentenceTrans.trim(),
                 tags = tag,
+                mastered = mastered,
+                encounters = encounters,
+                proficiency = proficiency,
+                reviewCount = reviewCount,
+                intervalDays = intervalDays,
+                nextReviewAt = nextReviewAt,
+                videoId = videoId,
+                videoTitle = videoTitle,
+                videoTimestampMs = videoTimestampMs,
                 addedAt = now,
                 updatedAt = now,
             )
@@ -651,15 +831,24 @@ object UniversalVocabImporter {
             if (',' in v || '"' in v || '\n' in v) "\"${v.replace("\"", "\"\"")}\"" else v
 
         val sb = StringBuilder()
-        sb.appendLine("word,phonetic,meaning,context_sentence,tags,encounters,mastered")
+        sb.appendLine("word,phonetic,meaning,context_sentence,context_translation,tags,proficiency,mastered,encounters,review_count,interval_days,next_review_at,video_id,video_title,video_timestamp_ms,video_url")
         for (e in entries) {
             sb.append(esc(e.word)).append(',')
                 .append(esc(e.phonetic)).append(',')
                 .append(esc(e.meaning)).append(',')
                 .append(esc(e.contextSentence)).append(',')
+                .append(esc(e.contextTranslation)).append(',')
                 .append(esc(e.tags)).append(',')
+                .append(e.effectiveProficiency()).append(',')
+                .append(e.mastered).append(',')
                 .append(e.encounters).append(',')
-                .append(e.mastered).appendLine()
+                .append(e.reviewCount).append(',')
+                .append(e.intervalDays).append(',')
+                .append(e.nextReviewAt).append(',')
+                .append(esc(e.videoId)).append(',')
+                .append(esc(e.videoTitle)).append(',')
+                .append(e.videoTimestampMs).append(',')
+                .append(esc(e.videoJumpUrl())).appendLine()
         }
         return sb.toString()
     }
@@ -670,15 +859,83 @@ object UniversalVocabImporter {
         sb.appendLine("#html:false")
         for (e in entries) {
             val clean = { s: String -> s.replace('\t', ' ').replace('\n', ' ') }
+            val extraTag = buildString {
+                if (e.tags.isNotBlank()) append(clean(e.tags))
+                if (e.mastered) {
+                    if (isNotEmpty()) append(", ")
+                    append("已掌握")
+                } else if (e.effectiveProficiency() > 0) {
+                    if (isNotEmpty()) append(", ")
+                    append("熟练度${e.effectiveProficiency()}%")
+                }
+            }
             sb.append(clean(e.word)).append('\t')
                 .append(clean(e.phonetic)).append('\t')
                 .append(clean(e.meaning)).append('\t')
                 .append(clean(e.contextSentence)).append('\t')
-                .append(clean(e.tags)).appendLine()
+                .append(extraTag).appendLine()
         }
         return sb.toString()
     }
 
     fun exportAsJson(entries: List<VocabEntry>): String =
         GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create().toJson(entries)
+
+    /**
+     * Parses YouTube video ID and optional timestamp (`&t=222s`, `&t=3m42s`, `&start=90`) from a URL.
+     */
+    internal fun parseYouTubeJumpUrl(rawUrl: String): Pair<String, Long> {
+        val url = rawUrl.trim()
+        if (url.isEmpty()) return "" to 0L
+        val vid = YT_URL_ID_REGEX.find(url)?.groupValues?.getOrNull(1).orEmpty()
+        if (vid.isEmpty()) return "" to 0L
+        val tm = YT_URL_TIME_REGEX.find(url)
+        val totalSec = if (tm != null) {
+            val h = tm.groupValues[1].toLongOrNull() ?: 0L
+            val m = tm.groupValues[2].toLongOrNull() ?: 0L
+            val s = tm.groupValues[3].toLongOrNull() ?: 0L
+            h * 3600L + m * 60L + s
+        } else {
+            0L
+        }
+        return vid to (totalSec * 1000L).coerceAtLeast(0L)
+    }
+
+    /**
+     * Extracts optional `wordStats` and `vocabTestHistory` sections from a PolySub full study archive JSON.
+     */
+    internal fun extractStudyArchiveExtras(rawContent: String): ArchiveExtrasPayload? {
+        val trimmed = rawContent.removePrefix("\uFEFF").trim()
+        if (!trimmed.startsWith("{")) return null
+        return runCatching {
+            val obj = JsonParser.parseString(trimmed).takeIf { it.isJsonObject }?.asJsonObject ?: return null
+            val ws = obj.get("wordStats")?.takeIf { it.isJsonObject }?.toString()
+            val th = obj.get("vocabTestHistory")?.takeIf { it.isJsonArray }?.toString()
+            if (ws == null && th == null) null else ArchiveExtrasPayload(ws, th)
+        }.getOrNull()
+    }
+
+    /**
+     * Restores `wordStats` (YouTube word counts + TV show packs) and `vocabTestHistory` if [rawContent]
+     * is a PolySub full study archive (`polysub_full_archive.json`).
+     */
+    fun restoreStudyArchiveExtrasIfPresent(rawContent: String): ArchiveRestoreSummary {
+        if (!icu.nullptr.polyglot.core.PolyglotRuntime.isReady()) return ArchiveRestoreSummary()
+        val extras = extractStudyArchiveExtras(rawContent) ?: return ArchiveRestoreSummary()
+        val (ytWords, tvShows) = if (!extras.wordStatsJson.isNullOrBlank()) {
+            icu.nullptr.polyglot.core.PolyglotRuntime.wordStats.importAndMergeFullJson(extras.wordStatsJson)
+        } else {
+            0 to 0
+        }
+        val historyAdded = if (!extras.vocabTestHistoryJson.isNullOrBlank()) {
+            VocabTestEngine.importAndMergeHistoryJson(extras.vocabTestHistoryJson)
+        } else {
+            0
+        }
+        return ArchiveRestoreSummary(
+            mergedYoutubeWords = ytWords,
+            mergedTvShows = tvShows,
+            mergedTestHistory = historyAdded,
+        )
+    }
 }

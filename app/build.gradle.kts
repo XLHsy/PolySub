@@ -13,18 +13,25 @@ val localProperties = Properties().apply {
 fun localProperty(name: String): String? =
     localProperties.getProperty(name)?.takeIf { it.isNotBlank() }
 
+fun String.escapeBuildConfig(): String =
+    replace("\\", "\\\\").replace("\"", "\\\"")
+
 val hasSigningConfig = localProperty("androidStoreFile") != null
+val googleOAuthClientId = (localProperty("googleOAuthClientId") ?: "").escapeBuildConfig()
+val googleOAuthClientSecret = (localProperty("googleOAuthClientSecret") ?: "").escapeBuildConfig()
 
 android {
     namespace = "icu.nullptr.polyglot"
 
     defaultConfig {
         applicationId = "io.github.xlhsy.polysub"
-        versionCode = 100
-        versionName = "1.0.0"
+        versionCode = 110
+        versionName = "1.1.0"
         minSdk = 28
         targetSdk = 37
         compileSdk = 37
+        buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"$googleOAuthClientId\"")
+        buildConfigField("String", "GOOGLE_OAUTH_CLIENT_SECRET", "\"$googleOAuthClientSecret\"")
     }
 
     buildFeatures {
@@ -69,4 +76,6 @@ dependencies {
     implementation(libs.dexkit)
     implementation(libs.gson)
     implementation(libs.mmkv)
+    implementation(libs.play.services.auth)
+    testImplementation("junit:junit:4.13.2")
 }

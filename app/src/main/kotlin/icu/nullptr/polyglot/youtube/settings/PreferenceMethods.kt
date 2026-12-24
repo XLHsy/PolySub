@@ -1,16 +1,16 @@
 package icu.nullptr.polyglot.youtube.settings
 
+import icu.nullptr.polyglot.util.DexKitSession
+import icu.nullptr.polyglot.util.ResolvedHookMethod
 import icu.nullptr.polyglot.util.toMethod
-import org.luckypray.dexkit.DexKitBridge
-import org.luckypray.dexkit.result.MethodData
 import java.lang.reflect.Method
 
 data class PreferenceMethods(
     val resourceLoad: Method?,
     val click: Method?,
 
-    val resourceLoadData: MethodData?,
-    val clickData: MethodData?,
+    val resourceLoadResolved: ResolvedHookMethod?,
+    val clickResolved: ResolvedHookMethod?,
 
     val keySetter: Method?,
     val titleSetter: Method?,
@@ -18,65 +18,80 @@ data class PreferenceMethods(
     val addPreference: Method?,
 )
 
-fun DexKitBridge.resolvePreferenceMethods(): PreferenceMethods {
-    val resourceLoad = findMethod {
-        matcher {
-            returnType("void")
-            usingEqStrings(PREFERENCE_RESOURCE_LOAD_ERROR)
-        }
-    }.singleOrNull()
+fun DexKitSession.resolvePreferenceMethods(): PreferenceMethods {
+    val resourceLoad = resolveMethod("pref.resource_load", includeCallers = true) { bridge ->
+        bridge.findMethod {
+            matcher {
+                returnType("void")
+                usingEqStrings(PREFERENCE_RESOURCE_LOAD_ERROR)
+            }
+        }.singleOrNull()
+    }
 
-    val click = findMethod {
-        matcher {
-            declaredClass(PREFERENCE_CLASS_NAME)
-            returnType("void")
-            paramTypes("android.view.View")
-        }
-    }.singleOrNull()
+    val click = resolveMethod("pref.click", includeCallers = true) { bridge ->
+        bridge.findMethod {
+            matcher {
+                declaredClass(PREFERENCE_CLASS_NAME)
+                returnType("void")
+                paramTypes("android.view.View")
+            }
+        }.singleOrNull()
+    }
 
-    val keySetter = findMethod {
-        matcher {
-            declaredClass(PREFERENCE_CLASS_NAME)
-            returnType("void")
-            paramTypes("java.lang.String")
-            usingEqStrings(PREFERENCE_KEY_ERROR)
-        }
-    }.singleOrNull()
+    val keySetter = resolveMethod("pref.key_setter", includeCallers = false) { bridge ->
+        bridge.findMethod {
+            matcher {
+                declaredClass(PREFERENCE_CLASS_NAME)
+                returnType("void")
+                paramTypes("java.lang.String")
+                usingEqStrings(PREFERENCE_KEY_ERROR)
+            }
+        }.singleOrNull()
+    }
 
-    val summarySetter = findMethod {
-        matcher {
-            declaredClass(PREFERENCE_CLASS_NAME)
-            returnType("void")
-            paramTypes("java.lang.CharSequence")
-            usingEqStrings(PREFERENCE_SUMMARY_PROVIDER_ERROR)
-        }
-    }.singleOrNull()
+    val summarySetter = resolveMethod("pref.summary_setter", includeCallers = false) { bridge ->
+        bridge.findMethod {
+            matcher {
+                declaredClass(PREFERENCE_CLASS_NAME)
+                returnType("void")
+                paramTypes("java.lang.CharSequence")
+                usingEqStrings(PREFERENCE_SUMMARY_PROVIDER_ERROR)
+            }
+        }.singleOrNull()
+    }
 
-    val titleSetter = findMethod {
-        matcher {
-            declaredClass(PREFERENCE_CLASS_NAME)
-            returnType("void")
-            paramTypes("java.lang.CharSequence")
+    val summaryMethod = summarySetter?.method
+    val titleSetter = resolveMethod("pref.title_setter", includeCallers = false) { bridge ->
+        bridge.findMethod {
+            matcher {
+                declaredClass(PREFERENCE_CLASS_NAME)
+                returnType("void")
+                paramTypes("java.lang.CharSequence")
+            }
+        }.singleOrNull { md ->
+            runCatching { md.toMethod() }.getOrNull() != summaryMethod
         }
-    }.singleOrNull { it != summarySetter }
+    }
 
-    val addPreference = findMethod {
-        matcher {
-            declaredClass(PREFERENCE_GROUP_CLASS_NAME)
-            returnType("void")
-            paramTypes(PREFERENCE_CLASS_NAME)
-            usingStrings(PREFERENCE_DUPLICATED_KEY_PREFIX)
-        }
-    }.singleOrNull()
+    val addPreference = resolveMethod("pref.add_preference", includeCallers = false) { bridge ->
+        bridge.findMethod {
+            matcher {
+                declaredClass(PREFERENCE_GROUP_CLASS_NAME)
+                returnType("void")
+                paramTypes(PREFERENCE_CLASS_NAME)
+                usingStrings(PREFERENCE_DUPLICATED_KEY_PREFIX)
+            }
+        }.singleOrNull()
+    }
 
     return PreferenceMethods(
-        resourceLoad = resourceLoad?.toMethod(),
-        click = click?.toMethod(),
-        resourceLoadData = resourceLoad,
-        clickData = click,
-        keySetter = keySetter?.toMethod(),
-        titleSetter = titleSetter?.toMethod(),
-        summarySetter = summarySetter?.toMethod(),
-        addPreference = addPreference?.toMethod(),
+        resourceLoad = resourceLoad?.method,
+        click = click?.method,
+        resourceLoadResolved = resourceLoad,
+        clickResolved = click,
+        keySetter = keySetter?.method,
+        titleSetter = titleSetter?.method,
+        summarySetter = summaryMethod,
+        addPreference = addPreference?.method,
     )
 }

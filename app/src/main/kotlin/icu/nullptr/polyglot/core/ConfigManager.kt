@@ -5,6 +5,7 @@ import android.os.Bundle
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.tencent.mmkv.MMKV
+import icu.nullptr.polyglot.BuildConfig
 import java.io.File
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
@@ -59,9 +60,19 @@ class ConfigManager(
     var autoPauseOnLookup: Boolean by Pref("auto_pause_on_lookup", true)
     var showFloatingLrBar: Boolean by Pref("show_floating_lr_bar", true)
     var includeMasteredHighlights: Boolean by Pref("include_mastered_highlights", false)
+    var wordStatsRecordingEnabled: Boolean by Pref("word_stats_recording_enabled", false)
 
     // Cloud Sync settings (local + synced)
-    var syncProvider: String by Pref("sync_provider", SYNC_WEBDAV, syncAcrossProcesses = false)
+    var syncProvider: String by Pref("sync_provider", SYNC_GDRIVE_OAUTH, syncAcrossProcesses = false)
+    var googleAuthMethod: String by Pref("google_auth_method", "", syncAcrossProcesses = false)
+    var googleOAuthClientId: String by Pref("google_oauth_client_id", BuildConfig.GOOGLE_OAUTH_CLIENT_ID, syncAcrossProcesses = false)
+    var googleOAuthClientSecret: String by Pref("google_oauth_client_secret", BuildConfig.GOOGLE_OAUTH_CLIENT_SECRET, syncAcrossProcesses = false)
+    var googleAccessToken: String by Pref("google_access_token", "", syncAcrossProcesses = false)
+    var googleRefreshToken: String by Pref("google_refresh_token", "", syncAcrossProcesses = false)
+    var googleTokenExpiresAtMs: Long by Pref("google_token_expires_at_ms", 0L, syncAcrossProcesses = false)
+    var googleAccountEmail: String by Pref("google_account_email", "", syncAcrossProcesses = false)
+    var googleAccountName: String by Pref("google_account_name", "", syncAcrossProcesses = false)
+    var googleDriveFileId: String by Pref("google_drive_file_id", "", syncAcrossProcesses = false)
     var webdavUrl: String by Pref("webdav_url", "https://dav.jianguoyun.com/dav/", syncAcrossProcesses = false)
     var webdavUsername: String by Pref("webdav_username", "", syncAcrossProcesses = false)
     var webdavPassword: String by Pref("webdav_password", "", syncAcrossProcesses = false)
@@ -72,6 +83,7 @@ class ConfigManager(
     var safBackupName: String by Pref("saf_backup_name", "", syncAcrossProcesses = false)
     var lastSyncTimeMs: Long by Pref("last_sync_time_ms", 0L, syncAcrossProcesses = false)
     var lastSyncSummary: String by Pref("last_sync_summary", "尚未同步", syncAcrossProcesses = false)
+    var tvPackCatalogUrl: String by Pref("tv_pack_catalog_url", "", syncAcrossProcesses = false)
 
     var lastHostSeenMs: Long
         get() = kv.getLong("last_host_seen_ms", 0L)
@@ -103,6 +115,7 @@ class ConfigManager(
         }
 
         override fun setValue(thisRef: ConfigManager, property: KProperty<*>, value: T) {
+            if (getValue(thisRef, property) == value) return
             when (value) {
                 is String -> kv.putString(key, value)
                 is Int -> kv.putInt(key, value)
@@ -177,6 +190,7 @@ class ConfigManager(
             addProperty("auto_pause_on_lookup", autoPauseOnLookup)
             addProperty("show_floating_lr_bar", showFloatingLrBar)
             addProperty("include_mastered_highlights", includeMasteredHighlights)
+            addProperty("word_stats_recording_enabled", wordStatsRecordingEnabled)
             addProperty(KEY_UPDATED_AT, configUpdatedAt)
             if (includeSecrets) {
                 addProperty("microsoft_api_key", microsoftApiKey)
@@ -186,9 +200,14 @@ class ConfigManager(
         return obj.toString()
     }
 
-    fun applySharedJson(json: String, remoteUpdatedAt: Long, fromRemoteSync: Boolean = false): Boolean {
+    fun applySharedJson(
+        json: String,
+        remoteUpdatedAt: Long,
+        fromRemoteSync: Boolean = false,
+        forceOverwrite: Boolean = false,
+    ): Boolean {
         if (json.isBlank()) return false
-        if (!fromRemoteSync && remoteUpdatedAt <= configUpdatedAt && configUpdatedAt > 0L) {
+        if (!forceOverwrite && remoteUpdatedAt <= configUpdatedAt && configUpdatedAt > 0L) {
             return false
         }
         val obj = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull() ?: return false
@@ -222,7 +241,8 @@ class ConfigManager(
             obj.get("auto_pause_on_lookup")?.takeIf { !it.isJsonNull }?.let { autoPauseOnLookup = it.asBoolean }
             obj.get("show_floating_lr_bar")?.takeIf { !it.isJsonNull }?.let { showFloatingLrBar = it.asBoolean }
             obj.get("include_mastered_highlights")?.takeIf { !it.isJsonNull }?.let { includeMasteredHighlights = it.asBoolean }
-            configUpdatedAt = if (fromRemoteSync || remoteUpdatedAt <= 0L) {
+            obj.get("word_stats_recording_enabled")?.takeIf { !it.isJsonNull }?.let { wordStatsRecordingEnabled = it.asBoolean }
+            configUpdatedAt = if (forceOverwrite || remoteUpdatedAt <= 0L) {
                 maxOf(remoteUpdatedAt, System.currentTimeMillis())
             } else {
                 remoteUpdatedAt
@@ -247,7 +267,7 @@ class ConfigManager(
                 null,
                 Bundle().apply {
                     putBoolean(PolyglotBridge.KEY_HOST_CONNECTED, true)
-                    putLong(PolyglotBridge.KEY_CLIENT_VOCAB_VERSION, -1L)
+                    putBoolean(PolyglotBridge.KEY_CONFIG_ONLY, true)
                 },
             )
         }.getOrNull() ?: return false
@@ -355,8 +375,12 @@ class ConfigManager(
         const val BG_WARM = "warm"
         const val BG_NONE = "none"
 
+        const val SYNC_GDRIVE_OAUTH = "gdrive_oauth"
         const val SYNC_GDRIVE_SAF = "gdrive_saf"
         const val SYNC_WEBDAV = "webdav"
         const val SYNC_GIST = "gist"
+
+        const val GOOGLE_AUTH_GMS = "gms"
+        const val GOOGLE_AUTH_BROWSER = "browser"
     }
 }

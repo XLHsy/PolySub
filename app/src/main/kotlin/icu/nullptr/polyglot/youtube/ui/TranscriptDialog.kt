@@ -540,12 +540,22 @@ object TranscriptDialog {
                     }
                     setOnClickListener {
                         dialog.dismiss()
+                        val vid = MediaSessionHook.currentVideoId().ifBlank {
+                            if (MediaSessionHook.isInitialVideo()) {
+                                MediaSessionHook.extractYouTubeVideoId(activity.intent?.dataString)
+                            } else {
+                                ""
+                            }
+                        }
                         WordCardDialog.show(
                             activity = activity,
                             rawWord = word,
                             contextSentence = normText,
                             existingTranslation = existingTrans,
                             resumeOnDismiss = false,
+                            videoId = vid,
+                            videoTitle = MediaSessionHook.currentVideoTitle(),
+                            videoTimestampMs = cue.startMs.coerceAtLeast(0L),
                         )
                     }
                 }

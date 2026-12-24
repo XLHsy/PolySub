@@ -21,7 +21,11 @@ class CaptionSession {
     private val recentTranslations = Collections.synchronizedList(ArrayList<RecentTranslation>())
     private val revealedMasks = ConcurrentHashMap.newKeySet<String>()
     private val recordedEncounterPairs = ConcurrentHashMap.newKeySet<String>()
+    private val recordedStatsCues = ConcurrentHashMap.newKeySet<String>()
     private val observedCueCounter = AtomicInteger(0)
+
+    @Volatile
+    private var lastStatsCueText = ""
 
     private data class RecentTranslation(
         val original: String,
@@ -31,6 +35,8 @@ class CaptionSession {
 
     @Volatile
     private var lastTimelineSignature = ""
+    @Volatile
+    private var lastTimelineSwitchUptimeMs = 0L
 
     fun translationFor(original: String?): String? {
         if (original == null) return null
@@ -217,6 +223,24 @@ class CaptionSession {
         return fresh
     }
 
+    /**
+     * Deduplicates cues for opt-in video word frequency stats and extracts only the newly grown
+     * suffix on rolling/karaoke ASR captions so growing lines don't recount prefix words 4-5x.
+     */
+    fun extractNewTextForWordStats(normalizedCue: String): String {
+        if (normalizedCue.isEmpty()) return ""
+        if (!recordedStatsCues.add(normalizedCue)) return ""
+        val prev = lastStatsCueText
+        lastStatsCueText = normalizedCue
+        if (prev.length >= 4 &&
+            normalizedCue.length > prev.length &&
+            normalizedCue.startsWith(prev, ignoreCase = true)
+        ) {
+            return normalizedCue.substring(prev.length).trim()
+        }
+        return normalizedCue
+    }
+
     /** Clears everything (used when source language or translation provider/target changes). */
     fun clear() {
         translations.clear()
@@ -232,9 +256,15 @@ class CaptionSession {
         renderedTexts.clear()
         revealedMasks.clear()
         recordedEncounterPairs.clear()
+        recordedStatsCues.clear()
+        lastStatsCueText = ""
         observedCueCounter.set(0)
         lastTimelineSignature = ""
+        lastTimelineSwitchUptimeMs = 0L
     }
+
+    fun wasTimelineSwitchedRecently(withinMs: Long = 3_000L): Boolean =
+        lastTimelineSwitchUptimeMs > 0L && (SystemClock.uptimeMillis() - lastTimelineSwitchUptimeMs) <= withinMs
 
     /**
      * Called when YouTube builds a complete timeline object. If the timeline signature differs
@@ -243,13 +273,17 @@ class CaptionSession {
     fun replaceOrObserveTimeline(cues: List<CaptionCue>): List<CaptionCue> {
         if (cues.isEmpty()) return emptyList()
         val headSig = cues.take(4).joinToString("|") { "${it.startMs}:${it.normalizedText()}" } + "#${cues.size}"
+        var switchedTimeline = false
         if (lastTimelineSignature.isNotEmpty() && lastTimelineSignature != headSig) {
             observedCues.clear()
             knownCueTexts.clear()
             activeOverlayTexts.clear()
             revealedMasks.clear()
             recordedEncounterPairs.clear()
+            recordedStatsCues.clear()
+            lastStatsCueText = ""
             observedCueCounter.set(0)
+            switchedTimeline = true
         } else if (lastTimelineSignature.isEmpty() && observedCues.isNotEmpty()) {
             val firstNewStart = cues.first().startMs
             val existingStarts = observedCues.values.map { it.startMs }.filter { it >= 0L }
@@ -262,11 +296,17 @@ class CaptionSession {
                     activeOverlayTexts.clear()
                     revealedMasks.clear()
                     recordedEncounterPairs.clear()
+                    recordedStatsCues.clear()
+                    lastStatsCueText = ""
                     observedCueCounter.set(0)
+                    switchedTimeline = true
                 }
             }
         }
         lastTimelineSignature = headSig
+        if (switchedTimeline) {
+            lastTimelineSwitchUptimeMs = SystemClock.uptimeMillis()
+        }
         return observeNewCues(cues)
     }
 

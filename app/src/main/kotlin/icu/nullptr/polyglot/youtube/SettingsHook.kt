@@ -1,6 +1,6 @@
 package icu.nullptr.polyglot.youtube
 
-import icu.nullptr.polyglot.util.deoptimizeCallers
+import icu.nullptr.polyglot.util.DexKitSession
 import icu.nullptr.polyglot.util.hook
 import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.util.logI
@@ -10,7 +10,6 @@ import icu.nullptr.polyglot.youtube.settings.PreferenceMethods
 import icu.nullptr.polyglot.youtube.settings.SettingsPageController
 import icu.nullptr.polyglot.youtube.settings.resolvePreferenceMethods
 import icu.nullptr.polyglot.youtube.settings.shortName
-import org.luckypray.dexkit.DexKitBridge
 
 object SettingsHook : BaseHook {
     override val name = "SettingsHook"
@@ -18,7 +17,7 @@ object SettingsHook : BaseHook {
 
     private lateinit var pageController: SettingsPageController
 
-    override fun install(dexkit: DexKitBridge): Int {
+    override fun install(dexkit: DexKitSession): Int {
         val methods = dexkit.resolvePreferenceMethods()
 
         val preferenceAdapter = HostPreferenceAdapter(methods)
@@ -48,7 +47,7 @@ object SettingsHook : BaseHook {
             result
         }
 
-        val deoptimized = methods.resourceLoadData?.deoptimizeCallers(name) ?: 0
+        val deoptimized = methods.resourceLoadResolved?.deoptimizeCallers(name) ?: 0
         logD(name, "Hooked preference resource loader: ${resourceLoadMethod.shortName()} (deoptimized $deoptimized caller(s))")
         return true
     }
@@ -67,7 +66,7 @@ object SettingsHook : BaseHook {
             chain.proceed()
         }
 
-        val deoptimized = methods.clickData?.deoptimizeCallers(name) ?: 0
+        val deoptimized = methods.clickResolved?.deoptimizeCallers(name) ?: 0
         logD(name, "Hooked preference click dispatcher: ${clickMethod.shortName()} (deoptimized $deoptimized caller(s))")
         return true
     }

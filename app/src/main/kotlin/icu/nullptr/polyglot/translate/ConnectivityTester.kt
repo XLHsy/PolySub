@@ -3,8 +3,8 @@ package icu.nullptr.polyglot.translate
 import icu.nullptr.polyglot.core.PolyglotRuntime
 
 object ConnectivityTester {
-    const val TEST_TEXT = "This is a test message for PolyglotYT connectivity."
-    const val TEST_CONTEXT = "PolyglotYT connectivity test"
+    const val TEST_TEXT = "This is a test message for PolySub connectivity."
+    const val TEST_CONTEXT = "PolySub connectivity test"
     const val TEST_SOURCE_LANGUAGE = "en"
     const val TEST_TIMEOUT_MS = 15_000
 

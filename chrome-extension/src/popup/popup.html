@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PolySub</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="popup-shell">
+    <!-- Header -->
+    <header class="pop-header">
+      <div class="brand">
+        <img src="../../icons/icon-32.png" alt="PolySub" class="brand-icon" width="22" height="22">
+        <span class="brand-name">PolySub</span>
+        <span class="brand-ver">v1.1</span>
+      </div>
+      <div class="header-actions">
+        <button id="btnGoogleQuick" class="acct-pill" type="button" title="Google 账号云端同步">
+          <span class="acct-dot" id="acctDot"></span>
+          <span id="acctLabel">未登录</span>
+        </button>
+        <button id="btnSyncNow" class="icon-btn" type="button" title="立即与手机端双向同步" aria-label="立即双向同步">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+            <path d="M3 3v5h5"/>
+            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+            <path d="M16 16h5v5"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Live Interactive Cinema Subtitle Preview Stage -->
+    <section class="preview-stage" id="previewStage" title="在盲听模式下点击可切换偷看字幕">
+      <div class="preview-frame">
+        <div class="preview-caption" id="previewCaption">
+          <div class="preview-orig" id="previewOrig"></div>
+          <div class="preview-trans" id="previewTrans"></div>
+        </div>
+        <div class="preview-hint" id="previewHint"></div>
+      </div>
+    </section>
+
+    <!-- Quick Status Strip -->
+    <div class="stats-strip" id="statsStrip">
+      <span>词本 <strong id="statTotal">0</strong></span>
+      <span>待复习 <strong id="statDue">0</strong></span>
+      <span>已掌握 <strong id="statMastered">0</strong></span>
+    </div>
+
+    <!-- Learning Mode Segmented Control -->
+    <section class="control-block">
+      <div class="block-label">观影学习模式</div>
+      <div class="segmented" id="modeSegment">
+        <button type="button" data-mode="bilingual_highlight">双语高亮</button>
+        <button type="button" data-mode="semi_immersive">半沉浸</button>
+        <button type="button" data-mode="blind_listening">盲听</button>
+        <button type="button" data-mode="bilingual_plain">纯双语</button>
+      </div>
+    </section>
+
+    <!-- Colors & Background -->
+    <section class="control-block">
+      <div class="swatch-row">
+        <span class="swatch-label">生词高亮</span>
+        <div class="swatches" id="hlSwatches">
+          <button type="button" class="swatch" data-hl="gold" style="--c:#FFD54F" title="琥珀金"></button>
+          <button type="button" class="swatch" data-hl="cyan" style="--c:#38BDF8" title="天青蓝"></button>
+          <button type="button" class="swatch" data-hl="green" style="--c:#4ADE80" title="薄荷绿"></button>
+          <button type="button" class="swatch" data-hl="coral" style="--c:#FB923C" title="暖珊瑚"></button>
+          <button type="button" class="swatch" data-hl="violet" style="--c:#C084FC" title="紫罗兰"></button>
+          <button type="button" class="swatch" data-hl="rose" style="--c:#FB7185" title="玫瑰红"></button>
+        </div>
+      </div>
+
+      <div class="swatch-row">
+        <span class="swatch-label">译文颜色</span>
+        <div class="swatches" id="trSwatches">
+          <button type="button" class="swatch swatch-auto" data-tr="auto" title="跟随高亮自动搭配">自动</button>
+          <button type="button" class="swatch" data-tr="white" style="--c:#F4F4F6" title="纯白"></button>
+          <button type="button" class="swatch" data-tr="ice" style="--c:#BAE6FD" title="冰蓝"></button>
+          <button type="button" class="swatch" data-tr="cream" style="--c:#FDE68A" title="奶油黄"></button>
+          <button type="button" class="swatch" data-tr="mint" style="--c:#A7F3D0" title="浅薄荷"></button>
+          <button type="button" class="swatch" data-tr="lavender" style="--c:#DDD6FE" title="浅紫"></button>
+          <button type="button" class="swatch" data-tr="rose" style="--c:#FECDD3" title="柔粉"></button>
+        </div>
+      </div>
+
+      <div class="swatch-row">
+        <span class="swatch-label">字幕底色</span>
+        <div class="bg-chips" id="bgChips">
+          <button type="button" class="mini-chip" data-bg="default">默认</button>
+          <button type="button" class="mini-chip" data-bg="black">纯黑</button>
+          <button type="button" class="mini-chip" data-bg="charcoal">炭灰</button>
+          <button type="button" class="mini-chip" data-bg="navy">深蓝</button>
+          <button type="button" class="mini-chip" data-bg="warm">暖棕</button>
+          <button type="button" class="mini-chip" data-bg="none">透明</button>
+        </div>
+      </div>
+
+      <div class="opacity-row" id="opacityRow">
+        <span class="swatch-label">底色不透明</span>
+        <input id="bgOpacitySlider" type="range" min="0" max="100" step="5" value="75">
+        <span class="opacity-val" id="bgOpacityVal">75%</span>
+      </div>
+    </section>
+
+    <!-- Switches -->
+    <section class="control-block switches-block">
+      <label class="toggle-row">
+        <span>启用 YouTube 双语字幕</span>
+        <input type="checkbox" id="swEnabled" class="switch">
+      </label>
+      <label class="toggle-row">
+        <span>生词下方附中文简义</span>
+        <input type="checkbox" id="swInlineGloss" class="switch">
+      </label>
+      <label class="toggle-row">
+        <span>点击字幕查词与雅思替换</span>
+        <input type="checkbox" id="swTapLookup" class="switch">
+      </label>
+      <label class="toggle-row">
+        <span>查词时自动暂停视频</span>
+        <input type="checkbox" id="swAutoPause" class="switch">
+      </label>
+      <label class="toggle-row">
+        <span>记录观影全词频 <small class="muted-tag">默认关闭</small></span>
+        <input type="checkbox" id="swWordStats" class="switch">
+      </label>
+    </section>
+
+    <!-- Toast -->
+    <div id="popToast" class="pop-toast" role="status" aria-live="polite"></div>
+
+    <!-- Footer -->
+    <footer class="pop-footer">
+      <button id="btnToggleTranscript" class="btn-secondary hidden" type="button">当前页台词本 (Q)</button>
+      <button id="btnOpenDashboard" class="btn-primary" type="button">打开学习工作台</button>
+    </footer>
+  </div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

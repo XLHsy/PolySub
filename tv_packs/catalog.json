@@ -1,0 +1,618 @@
+{
+  "version": 4,
+  "generatedAt": "",
+  "shows": [
+    {
+      "id": "dark",
+      "title": "Dark (暗黑)",
+      "subtitle": "烧脑时间循环德剧 · 英文字幕 3季",
+      "difficulty": "B2 悬疑科幻",
+      "episodeCount": 26,
+      "totalTokens": 11845,
+      "uniqueWordCount": 1440,
+      "ieltsWordCount": 374,
+      "topPreview": [
+        "nuclear",
+        "exist",
+        "create",
+        "connect",
+        "promise"
+      ],
+      "packUrl": "shows/dark.json"
+    },
+    {
+      "id": "squid-game",
+      "title": "Squid Game (鱿鱼游戏)",
+      "subtitle": "现象级生存韩剧 · 英文字幕 3季",
+      "difficulty": "B1–B2 剧情悬疑",
+      "episodeCount": 22,
+      "totalTokens": 15111,
+      "uniqueWordCount": 1558,
+      "ieltsWordCount": 402,
+      "topPreview": [
+        "eliminate",
+        "debt",
+        "hide",
+        "scare",
+        "check"
+      ],
+      "packUrl": "shows/squid-game.json"
+    },
+    {
+      "id": "breaking-bad",
+      "title": "Breaking Bad (绝命毒师)",
+      "subtitle": "神作犯罪美剧 · 5季全集",
+      "difficulty": "B2–C1 犯罪/科学",
+      "episodeCount": 62,
+      "totalTokens": 36244,
+      "uniqueWordCount": 1691,
+      "ieltsWordCount": 449,
+      "topPreview": [
+        "check",
+        "suppose",
+        "figure",
+        "couple",
+        "course"
+      ],
+      "packUrl": "shows/breaking-bad.json"
+    },
+    {
+      "id": "better-call-saul",
+      "title": "Better Call Saul (风骚律师)",
+      "subtitle": "律政犯罪神作 · 6季全集",
+      "difficulty": "C1 律政/谈判",
+      "episodeCount": 63,
+      "totalTokens": 41571,
+      "uniqueWordCount": 1687,
+      "ieltsWordCount": 442,
+      "topPreview": [
+        "client",
+        "course",
+        "check",
+        "cope",
+        "firm"
+      ],
+      "packUrl": "shows/better-call-saul.json"
+    },
+    {
+      "id": "black-mirror",
+      "title": "Black Mirror (黑镜)",
+      "subtitle": "反乌托邦科幻英剧 · 7季全集",
+      "difficulty": "B2–C1 科技/社会",
+      "episodeCount": 32,
+      "totalTokens": 25523,
+      "uniqueWordCount": 1692,
+      "ieltsWordCount": 424,
+      "topPreview": [
+        "course",
+        "hang",
+        "check",
+        "code",
+        "suppose"
+      ],
+      "packUrl": "shows/black-mirror.json"
+    },
+    {
+      "id": "love-death-robots",
+      "title": "Love, Death & Robots (爱死机)",
+      "subtitle": "科幻短片动画神作 · 4季全集",
+      "difficulty": "B2 科幻短篇",
+      "episodeCount": 41,
+      "totalTokens": 6577,
+      "uniqueWordCount": 1411,
+      "ieltsWordCount": 362,
+      "topPreview": [
+        "course",
+        "check",
+        "release",
+        "cover",
+        "mission"
+      ],
+      "packUrl": "shows/love-death-robots.json"
+    },
+    {
+      "id": "when-life-gives-you-tangerines",
+      "title": "When Life Gives You Tangerines (苦尽柑来遇见你)",
+      "subtitle": "高分治愈韩剧 · 英文字幕全集",
+      "difficulty": "B1–B2 生活情感",
+      "episodeCount": 14,
+      "totalTokens": 16710,
+      "uniqueWordCount": 1700,
+      "ieltsWordCount": 367,
+      "topPreview": [
+        "chief",
+        "course",
+        "spring",
+        "suppose",
+        "president"
+      ],
+      "packUrl": "shows/when-life-gives-you-tangerines.json"
+    },
+    {
+      "id": "stranger-things",
+      "title": "Stranger Things (怪奇物语)",
+      "subtitle": "科幻悬疑美剧 · 含第5季",
+      "difficulty": "B1–B2 叙事剧情",
+      "episodeCount": 34,
+      "totalTokens": 26678,
+      "uniqueWordCount": 1691,
+      "ieltsWordCount": 357,
+      "topPreview": [
+        "scare",
+        "chief",
+        "monster",
+        "code",
+        "hide"
+      ],
+      "packUrl": "shows/stranger-things.json"
+    },
+    {
+      "id": "pluribus",
+      "title": "Pluribus (同乐者)",
+      "subtitle": "文斯·吉里根新作科幻剧 · 第1季",
+      "difficulty": "B2–C1 科幻剧情",
+      "episodeCount": 10,
+      "totalTokens": 6366,
+      "uniqueWordCount": 1265,
+      "ieltsWordCount": 301,
+      "topPreview": [
+        "hive",
+        "course",
+        "immune",
+        "virus",
+        "request"
+      ],
+      "packUrl": "shows/pluribus.json"
+    },
+    {
+      "id": "chernobyl",
+      "title": "Chernobyl (切尔诺贝利)",
+      "subtitle": "HBO 历史灾难神剧 · 5集全",
+      "difficulty": "C1 科技/政论",
+      "episodeCount": 5,
+      "totalTokens": 6255,
+      "uniqueWordCount": 1720,
+      "ieltsWordCount": 474,
+      "topPreview": [
+        "core",
+        "nuclear",
+        "fuel",
+        "course",
+        "explode"
+      ],
+      "packUrl": "shows/chernobyl.json"
+    },
+    {
+      "id": "house-of-cards",
+      "title": "House of Cards (纸牌屋)",
+      "subtitle": "华盛顿政治权谋经典 · 6季全集",
+      "difficulty": "C1 政论/高阶雅思",
+      "episodeCount": 73,
+      "totalTokens": 72263,
+      "uniqueWordCount": 1697,
+      "ieltsWordCount": 507,
+      "topPreview": [
+        "president",
+        "frank",
+        "course",
+        "campaign",
+        "congress"
+      ],
+      "packUrl": "shows/house-of-cards.json"
+    },
+    {
+      "id": "westworld",
+      "title": "Westworld (西部世界)",
+      "subtitle": "AI 意识哲思科幻 · 4季全集",
+      "difficulty": "C1 哲学/科技",
+      "episodeCount": 37,
+      "totalTokens": 32498,
+      "uniqueWordCount": 1688,
+      "ieltsWordCount": 480,
+      "topPreview": [
+        "host",
+        "course",
+        "original",
+        "suppose",
+        "data"
+      ],
+      "packUrl": "shows/westworld.json"
+    },
+    {
+      "id": "young-sheldon",
+      "title": "Young Sheldon (小谢尔顿)",
+      "subtitle": "高智商家庭喜剧 · 多季合集",
+      "difficulty": "B1–B2 校园/日常",
+      "episodeCount": 141,
+      "totalTokens": 64462,
+      "uniqueWordCount": 1686,
+      "ieltsWordCount": 402,
+      "topPreview": [
+        "course",
+        "suppose",
+        "interest",
+        "smart",
+        "hang"
+      ],
+      "packUrl": "shows/young-sheldon.json"
+    },
+    {
+      "id": "severance",
+      "title": "Severance (人生切割术)",
+      "subtitle": "Apple TV+ 职场悬疑神剧 · 2季全集",
+      "difficulty": "B2–C1 职场/心理",
+      "episodeCount": 19,
+      "totalTokens": 12843,
+      "uniqueWordCount": 1699,
+      "ieltsWordCount": 442,
+      "topPreview": [
+        "severe",
+        "board",
+        "course",
+        "original",
+        "scout"
+      ],
+      "packUrl": "shows/severance.json"
+    },
+    {
+      "id": "the-queens-gambit",
+      "title": "The Queen's Gambit (后翼弃兵)",
+      "subtitle": "国际象棋天才成长迷你剧 · 7集全",
+      "difficulty": "B2 成长/竞技",
+      "episodeCount": 7,
+      "totalTokens": 6433,
+      "uniqueWordCount": 1704,
+      "ieltsWordCount": 295,
+      "topPreview": [
+        "course",
+        "board",
+        "original",
+        "suppose",
+        "champion"
+      ],
+      "packUrl": "shows/the-queens-gambit.json"
+    },
+    {
+      "id": "fleabag",
+      "title": "Fleabag (伦敦生活)",
+      "subtitle": "高分英式黑色幽默 · 2季全集",
+      "difficulty": "B2–C1 地道英音",
+      "episodeCount": 12,
+      "totalTokens": 4907,
+      "uniqueWordCount": 904,
+      "ieltsWordCount": 198,
+      "topPreview": [
+        "course",
+        "amaze",
+        "guinea",
+        "award",
+        "awful"
+      ],
+      "packUrl": "shows/fleabag.json"
+    },
+    {
+      "id": "mare-of-easttown",
+      "title": "Mare of Easttown (东城梦魇)",
+      "subtitle": "HBO 悬疑刑侦迷你剧 · 7集全",
+      "difficulty": "B2 刑侦/生活",
+      "episodeCount": 7,
+      "totalTokens": 9565,
+      "uniqueWordCount": 1696,
+      "ieltsWordCount": 384,
+      "topPreview": [
+        "frank",
+        "detective",
+        "chief",
+        "course",
+        "murder"
+      ],
+      "packUrl": "shows/mare-of-easttown.json"
+    },
+    {
+      "id": "adolescence",
+      "title": "Adolescence (混沌少年时)",
+      "subtitle": "Netflix 2025 一镜到底英剧 · 4集全",
+      "difficulty": "B2–C1 英式校园/法律",
+      "episodeCount": 4,
+      "totalTokens": 4995,
+      "uniqueWordCount": 1499,
+      "ieltsWordCount": 371,
+      "topPreview": [
+        "mate",
+        "course",
+        "murder",
+        "comment",
+        "interest"
+      ],
+      "packUrl": "shows/adolescence.json"
+    },
+    {
+      "id": "sherlock",
+      "title": "Sherlock (神探夏洛克)",
+      "subtitle": "BBC 英式高语速悬疑神剧 · 4季全集",
+      "difficulty": "C1 英音/推理",
+      "episodeCount": 12,
+      "totalTokens": 22722,
+      "uniqueWordCount": 1696,
+      "ieltsWordCount": 459,
+      "topPreview": [
+        "course",
+        "murder",
+        "suppose",
+        "interest",
+        "code"
+      ],
+      "packUrl": "shows/sherlock.json"
+    },
+    {
+      "id": "the-crown",
+      "title": "The Crown (王冠)",
+      "subtitle": "Netflix 皇室历史英剧 · 6季全集",
+      "difficulty": "C1 雅思高分英音",
+      "episodeCount": 60,
+      "totalTokens": 62158,
+      "uniqueWordCount": 1695,
+      "ieltsWordCount": 441,
+      "topPreview": [
+        "minister",
+        "prime",
+        "course",
+        "crown",
+        "private"
+      ],
+      "packUrl": "shows/the-crown.json"
+    },
+    {
+      "id": "succession",
+      "title": "Succession (继承之战)",
+      "subtitle": "HBO 商战精英对白神作 · 4季全集",
+      "difficulty": "C1 商业/高阶表达",
+      "episodeCount": 39,
+      "totalTokens": 62065,
+      "uniqueWordCount": 1694,
+      "ieltsWordCount": 440,
+      "topPreview": [
+        "frank",
+        "board",
+        "course",
+        "interest",
+        "check"
+      ],
+      "packUrl": "shows/succession.json"
+    },
+    {
+      "id": "friends",
+      "title": "Friends (老友记)",
+      "subtitle": "经典日常口语 · 10季全集",
+      "difficulty": "B1–B2 日常口语",
+      "episodeCount": 236,
+      "totalTokens": 124007,
+      "uniqueWordCount": 1678,
+      "ieltsWordCount": 336,
+      "topPreview": [
+        "check",
+        "course",
+        "suppose",
+        "couple",
+        "hang"
+      ],
+      "packUrl": "shows/friends.json"
+    },
+    {
+      "id": "the-office",
+      "title": "The Office (办公室)",
+      "subtitle": "美式职场情景喜剧 · 9季全集",
+      "difficulty": "B2 职场交流",
+      "episodeCount": 186,
+      "totalTokens": 101279,
+      "uniqueWordCount": 1685,
+      "ieltsWordCount": 405,
+      "topPreview": [
+        "check",
+        "course",
+        "client",
+        "suppose",
+        "branch"
+      ],
+      "packUrl": "shows/the-office.json"
+    },
+    {
+      "id": "big-bang-theory",
+      "title": "The Big Bang Theory (生活大爆炸)",
+      "subtitle": "高频科普情景喜剧 · 183集",
+      "difficulty": "B2–C1 科技/日常",
+      "episodeCount": 183,
+      "totalTokens": 128867,
+      "uniqueWordCount": 1692,
+      "ieltsWordCount": 442,
+      "topPreview": [
+        "course",
+        "hang",
+        "interest",
+        "comic",
+        "suppose"
+      ],
+      "packUrl": "shows/big-bang-theory.json"
+    },
+    {
+      "id": "himym",
+      "title": "How I Met Your Mother (老爸老妈浪漫史)",
+      "subtitle": "地道美式生活口语 · 133集",
+      "difficulty": "B1–B2 日常口语",
+      "episodeCount": 133,
+      "totalTokens": 106502,
+      "uniqueWordCount": 1689,
+      "ieltsWordCount": 350,
+      "topPreview": [
+        "course",
+        "check",
+        "hang",
+        "couple",
+        "narrator"
+      ],
+      "packUrl": "shows/himym.json"
+    },
+    {
+      "id": "downton-abbey",
+      "title": "Downton Abbey (唐顿庄园)",
+      "subtitle": "纯正古典英音精选 · 英伦礼仪",
+      "difficulty": "C1 英式书面/口语",
+      "episodeCount": 19,
+      "totalTokens": 48944,
+      "uniqueWordCount": 1691,
+      "ieltsWordCount": 430,
+      "topPreview": [
+        "course",
+        "suppose",
+        "wonder",
+        "hall",
+        "major"
+      ],
+      "packUrl": "shows/downton-abbey.json"
+    },
+    {
+      "id": "doctor-who",
+      "title": "Doctor Who (神秘博士)",
+      "subtitle": "BBC 国民级科幻英剧 · 106集",
+      "difficulty": "B2–C1 英音科幻",
+      "episodeCount": 106,
+      "totalTokens": 208583,
+      "uniqueWordCount": 1692,
+      "ieltsWordCount": 361,
+      "topPreview": [
+        "corridor",
+        "hall",
+        "course",
+        "stare",
+        "scream"
+      ],
+      "packUrl": "shows/doctor-who.json"
+    },
+    {
+      "id": "game-of-thrones",
+      "title": "Game of Thrones (权力的游戏)",
+      "subtitle": "史诗奇幻与正式英音 · 8季全集",
+      "difficulty": "B2–C1 进阶词汇",
+      "episodeCount": 73,
+      "totalTokens": 70849,
+      "uniqueWordCount": 1690,
+      "ieltsWordCount": 334,
+      "topPreview": [
+        "stark",
+        "course",
+        "murder",
+        "iron",
+        "promise"
+      ],
+      "packUrl": "shows/game-of-thrones.json"
+    },
+    {
+      "id": "greys-anatomy",
+      "title": "Grey's Anatomy (实习医生格蕾)",
+      "subtitle": "经典医疗情感剧 · 74集",
+      "difficulty": "B2–C1 医疗/情感",
+      "episodeCount": 74,
+      "totalTokens": 119189,
+      "uniqueWordCount": 1692,
+      "ieltsWordCount": 379,
+      "topPreview": [
+        "surgery",
+        "chief",
+        "intern",
+        "check",
+        "scrub"
+      ],
+      "packUrl": "shows/greys-anatomy.json"
+    },
+    {
+      "id": "seinfeld",
+      "title": "Seinfeld (宋飞正传)",
+      "subtitle": "地道美式生活吐槽 · 9季全集",
+      "difficulty": "B2 口语表达",
+      "episodeCount": 173,
+      "totalTokens": 83982,
+      "uniqueWordCount": 1682,
+      "ieltsWordCount": 354,
+      "topPreview": [
+        "course",
+        "check",
+        "suppose",
+        "interest",
+        "couple"
+      ],
+      "packUrl": "shows/seinfeld.json"
+    },
+    {
+      "id": "rick-and-morty",
+      "title": "Rick and Morty (瑞克和莫蒂)",
+      "subtitle": "高能脑洞科幻动画 · 3季",
+      "difficulty": "B2–C1 科技/俚语",
+      "episodeCount": 11,
+      "totalTokens": 5204,
+      "uniqueWordCount": 972,
+      "ieltsWordCount": 216,
+      "topPreview": [
+        "adventure",
+        "suppose",
+        "universe",
+        "surgeon",
+        "figure"
+      ],
+      "packUrl": "shows/rick-and-morty.json"
+    },
+    {
+      "id": "avatar",
+      "title": "Avatar: The Last Airbender (降世神通)",
+      "subtitle": "清晰标准发音冒险动画 · 3季全集",
+      "difficulty": "B1–B2 清晰听力",
+      "episodeCount": 61,
+      "totalTokens": 25234,
+      "uniqueWordCount": 1690,
+      "ieltsWordCount": 425,
+      "topPreview": [
+        "course",
+        "suppose",
+        "attack",
+        "capture",
+        "invasion"
+      ],
+      "packUrl": "shows/avatar.json"
+    },
+    {
+      "id": "simpsons",
+      "title": "The Simpsons (辛普森一家)",
+      "subtitle": "社会文化与幽默对白精选",
+      "difficulty": "B2 文化词汇",
+      "episodeCount": 118,
+      "totalTokens": 51554,
+      "uniqueWordCount": 1690,
+      "ieltsWordCount": 350,
+      "topPreview": [
+        "check",
+        "chief",
+        "course",
+        "except",
+        "suppose"
+      ],
+      "packUrl": "shows/simpsons.json"
+    },
+    {
+      "id": "south-park",
+      "title": "South Park (南方公园)",
+      "subtitle": "社会时政讽刺动画 · 18季",
+      "difficulty": "B2–C1 时事口语",
+      "episodeCount": 258,
+      "totalTokens": 152578,
+      "uniqueWordCount": 1678,
+      "ieltsWordCount": 290,
+      "topPreview": [
+        "chef",
+        "suppose",
+        "course",
+        "check",
+        "president"
+      ],
+      "packUrl": "shows/south-park.json"
+    }
+  ]
+}

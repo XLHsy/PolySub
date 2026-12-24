@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PolySub 学习工作台</title>
+  <link rel="stylesheet" href="dashboard.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Navigation Rail -->
+    <aside class="sidebar">
+      <div class="side-brand">
+        <img src="../../icons/icon-48.png" alt="PolySub" width="28" height="28">
+        <div>
+          <div class="side-title">PolySub</div>
+          <div class="side-sub">Chrome &amp; Android v1.1</div>
+        </div>
+      </div>
+
+      <nav class="side-nav" id="sideNav" aria-label="主导航">
+        <button type="button" class="nav-item active" data-tab="vocab">
+          <span class="nav-label">生词本</span>
+          <span class="nav-badge" id="navVocabCount">0</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="review">
+          <span class="nav-label">闪卡复习</span>
+          <span class="nav-badge accent" id="navDueCount">0</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="test">
+          <span class="nav-label">词汇测试</span>
+          <span class="nav-badge" id="navTestBadge">—</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="stats">
+          <span class="nav-label">词频与剧集</span>
+          <span class="nav-badge" id="navShowsCount">0</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="settings">
+          <span class="nav-label">设置与同步</span>
+        </button>
+      </nav>
+
+      <div class="side-sync-dock">
+        <div class="dock-account" id="dockAccount">
+          <div class="dock-avatar" id="dockAvatar">G</div>
+          <div class="dock-meta">
+            <div class="dock-name" id="dockName">尚未登录云同步</div>
+            <div class="dock-status" id="dockStatus">点击右侧同步或前往设置</div>
+          </div>
+        </div>
+        <button type="button" class="dock-sync-btn" id="btnDockSync" title="立即与手机端双向同步">立即同步</button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- TAB 1: VOCABULARY -->
+      <section class="tab-panel active" id="tab-vocab">
+        <header class="page-header">
+          <div class="page-heading">
+            <h1>生词本</h1>
+            <span class="heading-count" id="vocabHeadingCount">0 词</span>
+          </div>
+          <div class="header-toolbar">
+            <button type="button" class="btn primary" id="btnOpenAddWord">添词</button>
+            <button type="button" class="btn" id="btnOpenZhenjing">雅思词库</button>
+            <button type="button" class="btn" id="btnOpenImport">导入 / 导出</button>
+          </div>
+        </header>
+
+        <!-- Slim Mastery Progress Strip -->
+        <div class="mastery-strip">
+          <div class="mastery-text">
+            <span>已掌握 <strong id="vocabMasteredNum">0</strong> / <span id="vocabTotalNum">0</span></span>
+            <span class="mastery-pct" id="vocabMasteredPct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="vocabMasteredFill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <!-- Contextual Auto-Fill Banner (only visible when words miss meaning/IPA) -->
+        <div class="callout-bar hidden" id="autoFillBanner">
+          <span id="autoFillText">检测到 0 个词条缺少音标或释义</span>
+          <button type="button" class="btn small primary" id="btnAutoFill">自动补全缺项</button>
+        </div>
+
+        <!-- Search & Filters -->
+        <div class="filter-bar">
+          <input type="search" id="vocabSearch" class="search-input" placeholder="搜索单词、中文释义、标签、例句或视频标题…">
+          <div class="pill-group" id="vocabFilterPills">
+            <button type="button" class="pill active" data-filter="all">全部</button>
+            <button type="button" class="pill" data-filter="due">待复习</button>
+            <button type="button" class="pill" data-filter="learning">学习中</button>
+            <button type="button" class="pill" data-filter="mastered">已掌握</button>
+            <button type="button" class="pill" data-filter="ielts">雅思</button>
+            <button type="button" class="pill" data-filter="video">视频收藏</button>
+          </div>
+        </div>
+
+        <!-- Dictionary Ledger -->
+        <div class="ledger" id="vocabList"></div>
+        <div class="load-more-wrap hidden" id="vocabLoadMoreWrap">
+          <button type="button" class="btn" id="btnVocabLoadMore">加载更多词条</button>
+        </div>
+      </section>
+
+      <!-- TAB 2: SRS FLASHCARD REVIEW -->
+      <section class="tab-panel" id="tab-review">
+        <header class="page-header">
+          <div class="page-heading">
+            <h1>闪卡复习</h1>
+            <span class="heading-count" id="reviewCountLabel">SM-2 间隔记忆</span>
+          </div>
+          <div class="header-toolbar">
+            <button type="button" class="btn" id="btnRestartReview">重新抽取一组</button>
+          </div>
+        </header>
+
+        <div class="pill-group review-scopes" id="reviewScopePills">
+          <button type="button" class="pill active" data-scope="DUE">今日待复习</button>
+          <button type="button" class="pill" data-scope="IELTS">雅思词库</button>
+          <button type="button" class="pill" data-scope="YOUTUBE">视频收藏</button>
+          <button type="button" class="pill" data-scope="LOW_PROFICIENCY">薄弱生词</button>
+        </div>
+
+        <div class="review-stage" id="reviewStage"></div>
+      </section>
+
+      <!-- TAB 3: ADAPTIVE VOCAB TEST -->
+      <section class="tab-panel" id="tab-test">
+        <header class="page-header">
+          <div class="page-heading">
+            <h1>词汇量与雅思水平测试</h1>
+            <span class="heading-count">6 级自适应测评</span>
+          </div>
+        </header>
+        <div id="testContainer"></div>
+      </section>
+
+      <!-- TAB 4: WORD FREQUENCY & 34 TV SHOWS -->
+      <section class="tab-panel" id="tab-stats">
+        <header class="page-header">
+          <div class="page-heading">
+            <h1>词频统计与英美剧台词包</h1>
+            <span class="heading-count" id="statsSummaryLabel">34 部内置剧集</span>
+          </div>
+          <div class="header-toolbar">
+            <label class="inline-switch-label" title="默认关闭，仅在开启后记录 YouTube 观影全词频">
+              <span>记录 YouTube 词频</span>
+              <input type="checkbox" id="swStatsRecord" class="switch">
+            </label>
+          </div>
+        </header>
+
+        <div class="subtab-bar" id="statsSubtabs">
+          <button type="button" class="subtab active" data-subtab="leaderboard">高频词榜</button>
+          <button type="button" class="subtab" data-subtab="shows">34 部英美剧词频包</button>
+          <button type="button" class="subtab" data-subtab="upload">导入本地字幕</button>
+        </div>
+
+        <div id="statsBody"></div>
+      </section>
+
+      <!-- TAB 5: SETTINGS & CLOUD SYNC -->
+      <section class="tab-panel" id="tab-settings">
+        <header class="page-header">
+          <div class="page-heading">
+            <h1>设置与云端同步</h1>
+            <span class="heading-count">与 Android 端共享词库与设置</span>
+          </div>
+        </header>
+
+        <!-- Cloud Sync Section -->
+        <section class="settings-section">
+          <div class="section-head">
+            <div>
+              <h2>云端同步</h2>
+              <p class="section-desc" id="syncLastSummary">尚未同步</p>
+            </div>
+            <div class="sync-action-row">
+              <button type="button" class="btn primary" id="btnSyncBidirectional">立即双向同步</button>
+              <button type="button" class="btn" id="btnSyncPull">从云端拉取</button>
+              <button type="button" class="btn" id="btnSyncPush">覆盖上传</button>
+            </div>
+          </div>
+
+          <div class="provider-tabs" id="syncProviderTabs">
+            <button type="button" class="provider-tab active" data-provider="gdrive_oauth">Google 账号</button>
+            <button type="button" class="provider-tab" data-provider="webdav">WebDAV</button>
+            <button type="button" class="provider-tab" data-provider="gist">GitHub Gist</button>
+          </div>
+
+          <!-- Google One-Tap Panel -->
+          <div class="provider-panel" id="panel-gdrive_oauth">
+            <div id="googleSignedOutView">
+              <p class="panel-note">一键授权 Google 账号，数据加密存于你个人 Google Drive 的 PolySub 专属隐藏应用空间（与 Android 版 PolySub 实时互通，无法访问你的其他云盘文件）。</p>
+              <button type="button" class="google-signin-btn" id="btnGoogleSignIn">
+                <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+                  <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+                  <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+                  <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+                  <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+                </svg>
+                <span>使用 Google 账号一键登录</span>
+              </button>
+            </div>
+            <div id="googleSignedInView" class="hidden">
+              <div class="google-profile-row">
+                <div class="profile-avatar" id="gProfileAvatar">H</div>
+                <div class="profile-info">
+                  <div class="profile-name" id="gProfileName">Google 用户</div>
+                  <div class="profile-email" id="gProfileEmail"></div>
+                  <div class="profile-hint">已连接 · 与 Android 端 PolySub 共用同一云端备份</div>
+                </div>
+                <div class="profile-actions">
+                  <button type="button" class="btn small" id="btnGoogleReauth">重新授权</button>
+                  <button type="button" class="btn small danger" id="btnGoogleSignOut">退出登录</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- WebDAV Panel -->
+          <div class="provider-panel hidden" id="panel-webdav">
+            <div class="form-grid">
+              <label class="field">
+                <span>WebDAV 服务器地址</span>
+                <input type="url" id="inWebdavUrl" placeholder="https://dav.jianguoyun.com/dav/">
+              </label>
+              <label class="field">
+                <span>备份相对路径</span>
+                <input type="text" id="inWebdavPath" placeholder="PolySub/polysub_sync.json">
+              </label>
+              <label class="field">
+                <span>账号邮箱</span>
+                <input type="text" id="inWebdavUser" placeholder="name@example.com">
+              </label>
+              <label class="field">
+                <span>应用专用密码</span>
+                <input type="password" id="inWebdavPass" placeholder="在坚果云安全选项中生成">
+              </label>
+            </div>
+            <div class="form-footer">
+              <button type="button" class="btn" id="btnSaveWebdav">保存 WebDAV 配置</button>
+            </div>
+          </div>
+
+          <!-- GitHub Gist Panel -->
+          <div class="provider-panel hidden" id="panel-gist">
+            <div class="form-grid">
+              <label class="field">
+                <span>Personal Access Token（需勾选 gist 权限）</span>
+                <input type="password" id="inGistToken" placeholder="ghp_...">
+              </label>
+              <label class="field">
+                <span>Gist ID（留空则在首次同步时自动创建）</span>
+                <input type="text" id="inGistId" placeholder="可选，多端填入相同 ID">
+              </label>
+            </div>
+            <div class="form-footer">
+              <button type="button" class="btn" id="btnSaveGist">保存 Gist 配置</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Translation & AI Settings -->
+        <section class="settings-section">
+          <div class="section-head">
+            <div>
+              <h2>翻译引擎与 AI 语境拆解</h2>
+              <p class="section-desc">Google 翻译免配置直连；填入 OpenAI 兼容 API Key 可在点词卡片启用语境语法拆解</p>
+            </div>
+            <button type="button" class="btn" id="btnTestTranslate">测试翻译连接</button>
+          </div>
+
+          <div class="form-grid">
+            <label class="field">
+              <span>翻译引擎</span>
+              <select id="selTranslator">
+                <option value="google">Google 翻译（免费直连）</option>
+                <option value="openai">OpenAI 兼容大模型</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>目标译文语言</span>
+              <select id="selTargetLang">
+                <option value="zh-Hans">简体中文</option>
+                <option value="zh-Hant">繁體中文</option>
+                <option value="ja">日本語</option>
+                <option value="ko">한국어</option>
+                <option value="en">English</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>双语排列顺序</span>
+              <select id="selBilingualOrder">
+                <option value="original_first">外语原文在上，译文在下</option>
+                <option value="translated_first">中文译文在上，原文在下</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>OpenAI 兼容接口地址</span>
+              <input type="url" id="inOpenAiEndpoint" placeholder="https://api.openai.com/v1/chat/completions">
+            </label>
+            <label class="field">
+              <span>模型名称</span>
+              <input type="text" id="inOpenAiModel" placeholder="gpt-4o-mini">
+            </label>
+            <label class="field">
+              <span>API Key（仅存本机，不同步至云端）</span>
+              <input type="password" id="inOpenAiKey" placeholder="sk-...">
+            </label>
+          </div>
+          <div class="form-footer">
+            <button type="button" class="btn" id="btnSaveTranslation">保存翻译设置</button>
+          </div>
+        </section>
+
+        <!-- Subtitle Style & Behavior -->
+        <section class="settings-section">
+          <div class="section-head">
+            <div>
+              <h2>字幕视觉与观影行为</h2>
+              <p class="section-desc">以下设置会实时作用于已打开的 YouTube 页面，并随云端同步至 Android 端</p>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <label class="field">
+              <span>默认学习模式</span>
+              <select id="selLearningMode">
+                <option value="bilingual_highlight">双语高亮（推荐）</option>
+                <option value="semi_immersive">半沉浸（隐藏中文，标亮生词）</option>
+                <option value="blind_listening">盲听精听（隐藏全部，点击揭晓）</option>
+                <option value="bilingual_plain">纯双语对照（不标生词）</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>生词高亮颜色</span>
+              <select id="selHighlightColor">
+                <option value="gold">琥珀金</option>
+                <option value="cyan">天青蓝</option>
+                <option value="green">薄荷绿</option>
+                <option value="coral">暖珊瑚</option>
+                <option value="violet">紫罗兰</option>
+                <option value="rose">玫瑰红</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>译文颜色</span>
+              <select id="selTranslationColor">
+                <option value="auto">自动对比配色</option>
+                <option value="white">纯白</option>
+                <option value="ice">冰蓝</option>
+                <option value="cream">奶油黄</option>
+                <option value="mint">浅薄荷</option>
+                <option value="lavender">浅紫</option>
+                <option value="rose">柔粉</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>字幕底色与不透明度 (<span id="setOpacityVal">75%</span>)</span>
+              <div class="inline-pair">
+                <select id="selBgColor">
+                  <option value="default">默认</option>
+                  <option value="black">纯黑</option>
+                  <option value="charcoal">炭灰</option>
+                  <option value="navy">深蓝</option>
+                  <option value="warm">暖棕</option>
+                  <option value="none">完全透明</option>
+                </select>
+                <input type="range" id="inSetOpacity" min="0" max="100" step="5" value="75">
+              </div>
+            </label>
+          </div>
+
+          <div class="settings-switches">
+            <label class="switch-line"><span>启用 YouTube 双语字幕覆盖层</span><input type="checkbox" id="setEnabled" class="switch"></label>
+            <label class="switch-line"><span>生词下方附中文简义</span><input type="checkbox" id="setInlineGloss" class="switch"></label>
+            <label class="switch-line"><span>点击字幕查词与雅思 7+ 替换</span><input type="checkbox" id="setTapLookup" class="switch"></label>
+            <label class="switch-line"><span>点击查词时自动暂停播放</span><input type="checkbox" id="setAutoPause" class="switch"></label>
+            <label class="switch-line"><span>已掌握的词在字幕中仍保持标亮</span><input type="checkbox" id="setIncludeMastered" class="switch"></label>
+            <label class="switch-line"><span>记录观影全词频（默认关闭，仅存本地与同步档案）</span><input type="checkbox" id="setWordStats" class="switch"></label>
+          </div>
+        </section>
+
+        <!-- Keyboard Shortcuts Reference -->
+        <section class="settings-section">
+          <div class="section-head">
+            <div>
+              <h2>YouTube 网页端快捷键</h2>
+              <p class="section-desc">在 YouTube 播放页（非输入框焦点）直接按下即可操控精听</p>
+            </div>
+          </div>
+          <div class="shortcut-grid">
+            <div class="shortcut-item"><kbd>A</kbd><span>上一句台词</span></div>
+            <div class="shortcut-item"><kbd>S</kbd><span>重播当前句</span></div>
+            <div class="shortcut-item"><kbd>D</kbd><span>下一句台词</span></div>
+            <div class="shortcut-item"><kbd>R</kbd><span>单句循环开关</span></div>
+            <div class="shortcut-item"><kbd>Q</kbd><span>打开 / 收起侧边台词本</span></div>
+            <div class="shortcut-item"><kbd>Esc</kbd><span>关闭查词卡片或台词本</span></div>
+          </div>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <!-- Shared Modal Host -->
+  <div class="modal-backdrop hidden" id="modalBackdrop" role="dialog" aria-modal="true">
+    <div class="modal-sheet" id="modalSheet"></div>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" id="dashToast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="dashboard.js"></script>
+</body>
+</html>

@@ -1,10 +1,10 @@
 package icu.nullptr.polyglot.youtube
 
-import org.luckypray.dexkit.DexKitBridge
+import icu.nullptr.polyglot.util.DexKitSession
 
 interface BaseHook {
     val name: String
     val totalHooks: Int
 
-    fun install(dexkit: DexKitBridge): Int
+    fun install(dexkit: DexKitSession): Int
 }

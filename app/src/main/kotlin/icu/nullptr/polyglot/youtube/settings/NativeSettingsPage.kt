@@ -288,6 +288,7 @@ internal class NativeSettingsPage(
     }
 
     private fun showConnectivityTestResult(result: ConnectivityTestResult) {
+        if (activity?.isFinishing == true || activity?.isDestroyed == true) return
         val (title, message) = when (result) {
             is ConnectivityTestResult.Success -> {
                 val response = result.response.compactForDialog().ifBlank { "OK" }

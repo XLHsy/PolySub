@@ -304,13 +304,16 @@ object EnglishLemmatizer {
         // -is (compromis->compromise), -ut (contribut->contribute), -iv (achiev->achieve),
         // -uc (produc->produce), -ud (includ->include), -ir (requir->require), -ur (configur->configure),
         // -ag (manag->manage), -ng (chang->change), -rg (merg->merge), -lv (resolv->resolve), -rv (observ->observe)
-        if (stem.endsWith("at") || stem.endsWith("iz") || stem.endsWith("ut") ||
-            stem.endsWith("iv") || stem.endsWith("uc") || stem.endsWith("ud") ||
-            stem.endsWith("ir") || stem.endsWith("ur") || stem.endsWith("ag") ||
-            stem.endsWith("ng") || stem.endsWith("rg") || stem.endsWith("lv") ||
-            stem.endsWith("rv") || stem.endsWith("nc") || stem.endsWith("rc") ||
-            stem.endsWith("bl") || stem.endsWith("pl") || stem.endsWith("tl") ||
-            stem.endsWith("dl") || stem.endsWith("gl") || stem.endsWith("kl")
+        if (stem.endsWith("at") || stem.endsWith("iz") || stem.endsWith("is") ||
+            stem.endsWith("ut") || stem.endsWith("iv") || stem.endsWith("uc") ||
+            stem.endsWith("ud") || stem.endsWith("ir") || stem.endsWith("ur") ||
+            stem.endsWith("ag") || stem.endsWith("ng") || stem.endsWith("rg") ||
+            stem.endsWith("lv") || stem.endsWith("rv") || stem.endsWith("nc") ||
+            stem.endsWith("rc") || stem.endsWith("bl") || stem.endsWith("pl") ||
+            stem.endsWith("tl") || stem.endsWith("dl") || stem.endsWith("gl") ||
+            stem.endsWith("kl") || stem.endsWith("eas") || stem.endsWith("os") ||
+            stem.endsWith("as") || stem.endsWith("aus") || stem.endsWith("ais") ||
+            stem.endsWith("fus") || stem.endsWith("mus") || stem.endsWith("bus")
         ) {
             return true
         }

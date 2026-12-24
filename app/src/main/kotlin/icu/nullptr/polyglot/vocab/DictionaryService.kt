@@ -15,6 +15,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 
 object DictionaryService {
@@ -31,15 +32,26 @@ object DictionaryService {
         val mastered: Boolean,
     )
 
-    private val lookupExecutor = Executors.newFixedThreadPool(3) { r ->
-        Thread(r, "PolyglotYT-Dict").apply { isDaemon = true }
+    private val lookupExecutor by lazy {
+        Executors.newFixedThreadPool(3) { r ->
+            Thread(r, "PolySub-Dict").apply { isDaemon = true }
+        }
     }
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val netExecutor by lazy {
+        Executors.newCachedThreadPool { r ->
+            Thread(r, "PolySub-DictNet").apply { isDaemon = true }
+        }
+    }
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     @Volatile
     private var tts: TextToSpeech? = null
     @Volatile
     private var ttsReady = false
+    @Volatile
+    private var ttsInitializing = false
+    @Volatile
+    private var pendingTtsWord = ""
     @Volatile
     private var activePlayer: MediaPlayer? = null
 
@@ -54,38 +66,43 @@ object DictionaryService {
 
         lookupExecutor.execute {
             val candidateLemma = EnglishLemmatizer.primaryLemma(cleaned)
+            val altCandidates = LinkedHashSet<String>().apply {
+                add(candidateLemma)
+                for (c in EnglishLemmatizer.candidates(cleaned)) {
+                    if (size >= 2) break
+                    add(c)
+                }
+                add(cleaned)
+            }.toList()
             val saved = PolyglotRuntime.vocab.findActive(cleaned)
+            val preBuiltIn = BuiltInLexicon.lookup(candidateLemma) ?: BuiltInLexicon.lookup(cleaned)
 
-            // Fetch Free Dictionary API (verify reduced lemma against real dictionary; snap back to cleaned if lemma 404s & cleaned 200s!)
-            val lemmaDict = fetchFreeDictionaryInfo(candidateLemma)
-            val rawDict = if (lemmaDict == null && candidateLemma != cleaned) fetchFreeDictionaryInfo(cleaned) else null
-            val dictInfo = lemmaDict ?: rawDict
-            val lemma = when {
-                saved != null -> saved.word
-                lemmaDict != null -> candidateLemma
-                rawDict != null -> cleaned
-                else -> candidateLemma
+            // Run dictionary lookup, word translation, and sentence translation in parallel so slow FreeDict never blocks Chinese meaning!
+            val dictFuture = netExecutor.submit(Callable<Pair<String, FreeDictInfo>?> {
+                for (cand in altCandidates) {
+                    val info = fetchFreeDictionaryInfo(cand)
+                    if (info != null) return@Callable cand to info
+                }
+                null
+            })
+
+            val wordTransFuture = if (saved?.meaning.isNullOrBlank() && preBuiltIn?.meaning.isNullOrBlank()) {
+                netExecutor.submit(Callable<String> {
+                    runCatching {
+                        TranslationManager.translateForConnectivityTest(
+                            text = candidateLemma,
+                            context = "Vocabulary word lookup",
+                            sourceLanguage = "en",
+                            timeoutMs = 10_000,
+                        )
+                    }.getOrDefault("")
+                })
+            } else {
+                null
             }
-            val builtIn = BuiltInLexicon.lookup(lemma) ?: BuiltInLexicon.lookup(cleaned)
 
-            val phonetic = saved?.phonetic?.takeIf { it.isNotBlank() }
-                ?: dictInfo?.phonetic?.takeIf { it.isNotBlank() }
-                ?: builtIn?.phonetic.orEmpty()
-
-            // Translate word to target language if not already known
-            val chineseMeaning = saved?.meaning?.takeIf { it.isNotBlank() }
-                ?: builtIn?.meaning?.takeIf { it.isNotBlank() }
-                ?: runCatching {
-                    TranslationManager.translateForConnectivityTest(
-                        text = lemma,
-                        context = "Vocabulary word lookup",
-                        sourceLanguage = "en",
-                        timeoutMs = 10_000,
-                    )
-                }.getOrDefault("")
-
-            val sentenceTrans = existingSentenceTranslation.takeIf { it.isNotBlank() }
-                ?: if (contextSentence.isNotBlank()) {
+            val sentTransFuture = if (existingSentenceTranslation.isBlank() && contextSentence.isNotBlank()) {
+                netExecutor.submit(Callable<String> {
                     runCatching {
                         TranslationManager.translateForConnectivityTest(
                             text = contextSentence,
@@ -94,9 +111,30 @@ object DictionaryService {
                             timeoutMs = 12_000,
                         )
                     }.getOrDefault("")
-                } else {
-                    ""
-                }
+                })
+            } else {
+                null
+            }
+
+            val dictHit = runCatching { dictFuture.get() }.getOrNull()
+            val dictInfo = dictHit?.second
+            val lemma = when {
+                saved != null -> saved.word
+                dictHit != null -> dictHit.first
+                else -> candidateLemma
+            }
+            val builtIn = BuiltInLexicon.lookup(lemma) ?: preBuiltIn
+
+            val phonetic = saved?.phonetic?.takeIf { it.isNotBlank() }
+                ?: dictInfo?.phonetic?.takeIf { it.isNotBlank() }
+                ?: builtIn?.phonetic.orEmpty()
+
+            val chineseMeaning = saved?.meaning?.takeIf { it.isNotBlank() }
+                ?: builtIn?.meaning?.takeIf { it.isNotBlank() }
+                ?: runCatching { wordTransFuture?.get() }.getOrNull().orEmpty()
+
+            val sentenceTrans = existingSentenceTranslation.takeIf { it.isNotBlank() }
+                ?: runCatching { sentTransFuture?.get() }.getOrNull().orEmpty()
 
             val finalSaved = PolyglotRuntime.vocab.findActive(cleaned)
             val result = WordLookupResult(
@@ -169,7 +207,7 @@ object DictionaryService {
     ) {
         lookupExecutor.execute {
             val missing = PolyglotRuntime.vocab.activeEntries()
-                .filter { it.meaning.isBlank() || it.phonetic.isBlank() }
+                .filter { it.needsAutoFill() }
                 .take(maxBatch)
             if (missing.isEmpty()) {
                 mainHandler.post { onComplete(0) }
@@ -179,21 +217,27 @@ object DictionaryService {
             var filled = 0
             missing.forEachIndexed { idx, entry ->
                 val builtIn = BuiltInLexicon.lookup(entry.word)
-                val dict = fetchFreeDictionaryInfo(entry.word)
-                val newPhonetic = entry.phonetic.ifBlank {
-                    dict?.phonetic?.takeIf { it.isNotBlank() } ?: builtIn?.phonetic.orEmpty()
+                val localPhonetic = entry.phonetic.ifBlank { builtIn?.phonetic.orEmpty() }
+                val localMeaning = entry.meaning.ifBlank { builtIn?.meaning.orEmpty() }
+                // Only hit FreeDictionary API over HTTP when local IELTS/core lexicon lacks phonetic (or meaning) and it's a single word
+                val dict = if ((localPhonetic.isBlank() || localMeaning.isBlank()) && ' ' !in entry.word) {
+                    fetchFreeDictionaryInfo(entry.word)
+                } else {
+                    null
                 }
-                val newMeaning = entry.meaning.ifBlank {
-                    builtIn?.meaning?.takeIf { it.isNotBlank() }
-                        ?: runCatching {
-                            TranslationManager.translateForConnectivityTest(
-                                text = entry.word,
-                                context = "Vocabulary gloss",
-                                sourceLanguage = "en",
-                                timeoutMs = 10_000,
-                            )
-                        }.getOrNull()
-                            ?.takeIf { it.isNotBlank() && !it.equals(entry.word, ignoreCase = true) }
+                val newPhonetic = localPhonetic.ifBlank {
+                    dict?.phonetic?.takeIf { it.isNotBlank() }.orEmpty()
+                }
+                val newMeaning = localMeaning.ifBlank {
+                    runCatching {
+                        TranslationManager.translateForConnectivityTest(
+                            text = entry.word,
+                            context = "Vocabulary gloss",
+                            sourceLanguage = "en",
+                            timeoutMs = 10_000,
+                        )
+                    }.getOrNull()
+                        ?.takeIf { it.isNotBlank() && !it.equals(entry.word, ignoreCase = true) }
                         ?: dict?.definitions?.firstOrNull().orEmpty()
                 }
                 if (newPhonetic != entry.phonetic || newMeaning != entry.meaning) {
@@ -263,13 +307,23 @@ object DictionaryService {
                 current.speak(word, TextToSpeech.QUEUE_FLUSH, null, "polyglot_word")
                 return
             }
+            pendingTtsWord = word
+            if (ttsInitializing) return
+            ttsInitializing = true
             val appCtx = context.applicationContext ?: context
             var instance: TextToSpeech? = null
             instance = TextToSpeech(appCtx) { status ->
+                ttsInitializing = false
                 if (status == TextToSpeech.SUCCESS) {
                     instance?.language = Locale.US
                     ttsReady = true
-                    instance?.speak(word, TextToSpeech.QUEUE_FLUSH, null, "polyglot_word")
+                    val target = pendingTtsWord
+                    if (target.isNotBlank()) {
+                        instance?.speak(target, TextToSpeech.QUEUE_FLUSH, null, "polyglot_word")
+                    }
+                } else {
+                    runCatching { instance?.shutdown() }
+                    if (tts === instance) tts = null
                 }
             }
             tts = instance

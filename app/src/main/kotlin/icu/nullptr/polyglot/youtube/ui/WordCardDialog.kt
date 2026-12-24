@@ -23,8 +23,10 @@ import android.widget.TextView
 import icu.nullptr.polyglot.core.PolyglotRuntime
 import icu.nullptr.polyglot.ui.UiIcons
 import icu.nullptr.polyglot.ui.UiKit
+import icu.nullptr.polyglot.vocab.BuiltInLexicon
 import icu.nullptr.polyglot.vocab.DictionaryService
 import icu.nullptr.polyglot.vocab.EnglishLemmatizer
+import icu.nullptr.polyglot.vocab.IeltsSynonymBank
 import icu.nullptr.polyglot.vocab.VocabEntry
 import icu.nullptr.polyglot.youtube.CaptionHook
 import icu.nullptr.polyglot.youtube.MediaSessionHook
@@ -43,6 +45,9 @@ object WordCardDialog {
         contextSentence: String,
         existingTranslation: String,
         resumeOnDismiss: Boolean,
+        videoId: String = "",
+        videoTitle: String = "",
+        videoTimestampMs: Long = 0L,
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
         runCatching { activeDialog?.dismiss() }
@@ -186,6 +191,155 @@ object WordCardDialog {
         meaningBox.addView(engDefsView)
         bodyCol.addView(meaningBox)
 
+        // IELTS Band 7+ Writing / Speaking Synonym Upgrades Slot
+        val synonymSlot = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = activity.dp(9f) }
+        }
+        bodyCol.addView(synonymSlot)
+
+        fun renderIeltsSynonyms(targetWord: String) {
+            synonymSlot.removeAllViews()
+            val group = IeltsSynonymBank.lookupUpgrades(targetWord)
+                ?: IeltsSynonymBank.lookupUpgrades(cleanedWord)
+            if (group != null) {
+                synonymSlot.visibility = View.VISIBLE
+                val card = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = roundedBg(0xFF1A1710.toInt(), activity.dp(14f), 0x42E5A93B, activity.dp(1f))
+                    setPadding(activity.dp(13f), activity.dp(10f), activity.dp(11f), activity.dp(10f))
+                }
+                val titleBar = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, 0, 0, activity.dp(6f))
+                    addView(UiIcons.imageView(activity, UiIcons.Icon.SPARKLES, p.accentText, 13.5f, 2f).apply {
+                        layoutParams = LinearLayout.LayoutParams(activity.dp(13.5f), activity.dp(13.5f)).apply {
+                            marginEnd = activity.dp(6f)
+                        }
+                    })
+                    addView(TextView(activity).apply {
+                        text = "雅思 7+ ${group.category}高分替换"
+                        setTextColor(p.accentText)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                        typeface = Typeface.DEFAULT_BOLD
+                    })
+                }
+                card.addView(titleBar)
+
+                group.upgrades.forEachIndexed { idx, up ->
+                    var added = PolyglotRuntime.vocab.findActive(up.word) != null
+                    val itemRow = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, activity.dp(4.5f), 0, activity.dp(4.5f))
+                    }
+                    val textCol = LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            marginEnd = activity.dp(8f)
+                        }
+                        addView(
+                            LinearLayout(activity).apply {
+                                orientation = LinearLayout.HORIZONTAL
+                                gravity = Gravity.CENTER_VERTICAL
+                                addView(TextView(activity).apply {
+                                    text = up.word
+                                    setTextColor(p.textPrimary)
+                                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
+                                    typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                                })
+                                addView(TextView(activity).apply {
+                                    text = up.bandTag
+                                    setTextColor(p.accentText)
+                                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.8f)
+                                    typeface = Typeface.DEFAULT_BOLD
+                                    background = roundedBg(p.accentSoft, activity.dp(6f))
+                                    setPadding(activity.dp(5f), activity.dp(1f), activity.dp(5f), activity.dp(1f))
+                                    layoutParams = LinearLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ).apply { marginStart = activity.dp(6f) }
+                                })
+                            },
+                        )
+                        addView(TextView(activity).apply {
+                            text = up.meaning
+                            setTextColor(p.textSecondary)
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                            setPadding(0, activity.dp(1.5f), 0, 0)
+                        })
+                    }
+                    textCol.setOnClickListener { DictionaryService.speakWord(activity, up.word) }
+
+                    lateinit var addPill: TextView
+                    fun refreshPill() {
+                        addPill.text = if (added) "已收" else "+ 收藏"
+                        addPill.setTextColor(if (added) p.success else p.accentText)
+                        addPill.background = UiKit.ripple(
+                            fillColor = if (added) p.successSoft else p.accentSoft,
+                            radiusPx = activity.dp(9f),
+                            rippleColor = p.ripple,
+                        )
+                    }
+                    addPill = TextView(activity).apply {
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f)
+                        typeface = Typeface.DEFAULT_BOLD
+                        setPadding(activity.dp(9f), activity.dp(4.5f), activity.dp(9f), activity.dp(4.5f))
+                        setOnClickListener {
+                            if (added) return@setOnClickListener
+                            val builtIn = BuiltInLexicon.lookup(up.word)
+                            PolyglotRuntime.vocab.upsert(
+                                word = up.word,
+                                phonetic = builtIn?.phonetic.orEmpty(),
+                                meaning = builtIn?.meaning?.ifBlank { up.meaning } ?: up.meaning,
+                                contextSentence = contextSentence,
+                                contextTranslation = currentSentenceTrans,
+                                tags = "雅思, 写作替换",
+                                mastered = false,
+                                videoId = videoId,
+                                videoTitle = videoTitle,
+                                videoTimestampMs = videoTimestampMs,
+                            )
+                            added = true
+                            refreshPill()
+                            CaptionHook.refreshAllVisibleRenderers(source = "synonym_added")
+                        }
+                    }
+                    refreshPill()
+
+                    itemRow.addView(textCol)
+                    itemRow.addView(addPill)
+                    card.addView(itemRow)
+                    if (idx < group.upgrades.lastIndex) {
+                        card.addView(UiKit.divider(activity, p = p))
+                    }
+                }
+                synonymSlot.addView(card)
+            } else {
+                val upgradedFrom = IeltsSynonymBank.lookupUpgradedFrom(targetWord)
+                    .ifEmpty { IeltsSynonymBank.lookupUpgradedFrom(cleanedWord) }
+                if (upgradedFrom.isNotEmpty()) {
+                    synonymSlot.visibility = View.VISIBLE
+                    synonymSlot.addView(TextView(activity).apply {
+                        text = "✨ 雅思 7+ 高分表达 · 写作/口语中可替代：${upgradedFrom.joinToString(" / ")}"
+                        setTextColor(p.success)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                        typeface = Typeface.DEFAULT_BOLD
+                        background = roundedBg(p.successSoft, activity.dp(11f), 0x384ADE80, activity.dp(1f))
+                        setPadding(activity.dp(12f), activity.dp(8f), activity.dp(12f), activity.dp(8f))
+                    })
+                } else {
+                    synonymSlot.visibility = View.GONE
+                }
+            }
+        }
+        renderIeltsSynonyms(currentLemma)
+
         lateinit var rebuildFooter: () -> Unit
 
         fun applyLookupResult(res: DictionaryService.WordLookupResult, ctxTransView: TextView?) {
@@ -213,6 +367,9 @@ object WordCardDialog {
                         meaning = currentMeaning,
                         contextSentence = contextSentence,
                         contextTranslation = currentSentenceTrans,
+                        videoId = videoId,
+                        videoTitle = videoTitle,
+                        videoTimestampMs = videoTimestampMs,
                     )
                     CaptionHook.refreshAllVisibleRenderers(source = "word_enriched")
                 }
@@ -231,6 +388,7 @@ object WordCardDialog {
                 ctxTransView.text = currentSentenceTrans
                 ctxTransView.visibility = View.VISIBLE
             }
+            renderIeltsSynonyms(currentLemma)
             rebuildFooter()
         }
 
@@ -359,6 +517,9 @@ object WordCardDialog {
                         contextTranslation = currentSentenceTrans,
                         tags = "YouTube收藏",
                         mastered = false,
+                        videoId = videoId,
+                        videoTitle = videoTitle,
+                        videoTimestampMs = videoTimestampMs,
                     )
                     isSaved = true
                     isMastered = false
@@ -386,6 +547,9 @@ object WordCardDialog {
                         contextSentence = contextSentence,
                         contextTranslation = currentSentenceTrans,
                         mastered = isMastered,
+                        videoId = videoId,
+                        videoTitle = videoTitle,
+                        videoTimestampMs = videoTimestampMs,
                     )
                     CaptionHook.refreshAllVisibleRenderers(source = "word_mastered")
                     rebuildFooter()

@@ -21,7 +21,9 @@ import android.widget.Toast
 import icu.nullptr.polyglot.core.PolyglotBridge
 import icu.nullptr.polyglot.core.PolyglotRuntime
 import icu.nullptr.polyglot.sync.CloudSyncManager
+import icu.nullptr.polyglot.sync.GoogleDriveAuthManager
 import icu.nullptr.polyglot.ui.UiKit.dp
+import icu.nullptr.polyglot.vocab.SubtitleCorpusAnalyzer
 
 class MainActivity : Activity() {
     private lateinit var palette: UiPalette
@@ -74,6 +76,7 @@ class MainActivity : Activity() {
         vocabTab = VocabTabView(
             activity = this,
             onPickImportFile = { launchImportFilePicker() },
+            onPickSubtitleCorpus = { launchCorpusFilePicker() },
             onExportToFile = { fileName, mime, content -> launchExportFileCreator(fileName, mime, content) },
         )
         settingsTab = SettingsTabView(
@@ -172,6 +175,12 @@ class MainActivity : Activity() {
     }
 
     private fun handleIncomingShareIntent(incoming: Intent?) {
+        if (incoming?.action == Intent.ACTION_VIEW && incoming.data?.scheme == "polysub") {
+            incoming.action = Intent.ACTION_MAIN
+            switchTab(2)
+            settingsTab.refreshState()
+            return
+        }
         if (incoming?.action != Intent.ACTION_SEND) return
         val sharedText = incoming.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
         if (sharedText.isBlank()) return
@@ -187,6 +196,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        GoogleDriveAuthManager.cancelPendingSignIn()
         PolyglotRuntime.removeStateChangeListener(stateListener)
         super.onDestroy()
     }
@@ -246,6 +256,15 @@ class MainActivity : Activity() {
         startActivityForResult(intent, REQ_IMPORT_FILE)
     }
 
+    private fun launchCorpusFilePicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, REQ_IMPORT_CORPUS)
+    }
+
     private fun launchExportFileCreator(fileName: String, mimeType: String, content: String) {
         pendingExportContent = content
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -293,33 +312,73 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (GoogleDriveAuthManager.handleActivityResult(this, requestCode, resultCode, data)) {
+            return
+        }
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
 
         when (requestCode) {
             REQ_IMPORT_FILE -> {
-                runCatching {
-                    val fileName = resolveFileName(uri)
-                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw IllegalStateException("无法读取所选文件")
-                    val text = decodeBestCharset(bytes)
-                    vocabTab.handleImportedContent(text, fileNameHint = fileName)
-                }.onFailure { e ->
-                    Toast.makeText(this, "导入失败：${e.message}", Toast.LENGTH_LONG).show()
-                }
+                val fileName = resolveFileName(uri)
+                Toast.makeText(this, "正在导入词库：$fileName…", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val result = runCatching {
+                        val bytes = contentResolver.openInputStream(uri)?.use { readBytesBounded(it, MAX_IMPORT_TEXT_BYTES) }
+                            ?: throw IllegalStateException("无法读取所选文件")
+                        val text = decodeBestCharset(bytes)
+                        val report = icu.nullptr.polyglot.vocab.UniversalVocabImporter.parse(text, fileNameHint = fileName)
+                        val archiveExtras = icu.nullptr.polyglot.vocab.UniversalVocabImporter.restoreStudyArchiveExtrasIfPresent(text)
+                        val stats = if (report.entries.isEmpty()) {
+                            null
+                        } else {
+                            PolyglotRuntime.vocab.mergeEntries(
+                                report.entries,
+                                preferIncomingFieldsWhenBlankOnly = true,
+                            )
+                        }
+                        Triple(report, stats, archiveExtras)
+                    }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        result.onFailure { e ->
+                            Toast.makeText(this, "导入失败：${e.message}", Toast.LENGTH_LONG).show()
+                        }.onSuccess { (report, stats, archiveExtras) ->
+                            if (stats == null && !archiveExtras.hasAnyRestored()) {
+                                Toast.makeText(this, "未能识别出有效英文单词", Toast.LENGTH_LONG).show()
+                            } else {
+                                vocabTab.refreshList()
+                                val msg = if (stats != null) {
+                                    "已导入（${report.detectedFormat}）：新增 ${stats.added} 词，更新 ${stats.updated} 词${archiveExtras.formatSuffix()}"
+                                } else {
+                                    "已恢复学习档案${archiveExtras.formatSuffix()}"
+                                }
+                                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }.apply { isDaemon = true }.start()
             }
 
             REQ_EXPORT_FILE -> {
                 val payload = pendingExportContent ?: return
                 pendingExportContent = null
-                runCatching {
-                    contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                        out.write(payload.toByteArray(Charsets.UTF_8))
-                    } ?: throw IllegalStateException("无法写入目标文件")
-                    Toast.makeText(this, "已导出文件", Toast.LENGTH_SHORT).show()
-                }.onFailure { e ->
-                    Toast.makeText(this, "导出失败：${e.message}", Toast.LENGTH_LONG).show()
-                }
+                Thread {
+                    val res = runCatching {
+                        val out = runCatching { contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+                            ?: contentResolver.openOutputStream(uri, "w")
+                            ?: throw IllegalStateException("无法写入目标文件")
+                        out.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                    }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        res.onSuccess {
+                            Toast.makeText(this, "已导出文件", Toast.LENGTH_SHORT).show()
+                        }.onFailure { e ->
+                            Toast.makeText(this, "导出失败：${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.apply { isDaemon = true }.start()
             }
 
             REQ_SAF_BACKUP_CREATE -> {
@@ -339,6 +398,98 @@ class MainActivity : Activity() {
                     Toast.makeText(this, outcome.message, Toast.LENGTH_LONG).show()
                 }
             }
+
+            REQ_IMPORT_CORPUS -> {
+                val fileName = resolveFileName(uri)
+                val mimeType = runCatching { contentResolver.getType(uri).orEmpty() }.getOrDefault("")
+                Toast.makeText(this, "正在解析字幕词频：$fileName…", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val parsed = runCatching {
+                        val rawStream = contentResolver.openInputStream(uri)
+                            ?: throw IllegalStateException("无法读取所选字幕文件")
+                        java.io.BufferedInputStream(rawStream, 16 * 1024).use { bis ->
+                            bis.mark(4)
+                            val head = ByteArray(4)
+                            val readHead = bis.read(head)
+                            bis.reset()
+                            val hasZipMagic = readHead >= 4 &&
+                                head[0] == 0x50.toByte() &&
+                                head[1] == 0x4B.toByte() &&
+                                (head[2] == 0x03.toByte() || head[2] == 0x05.toByte())
+                            val isZip = hasZipMagic ||
+                                fileName.lowercase().endsWith(".zip") ||
+                                mimeType.contains("zip", ignoreCase = true)
+                            if (isZip) {
+                                SubtitleCorpusAnalyzer.analyzeSubtitleZip(bis)
+                            } else {
+                                val bytes = readBytesBounded(bis, MAX_IMPORT_TEXT_BYTES)
+                                SubtitleCorpusAnalyzer.analyzeSubtitleText(decodeBestCharset(bytes), fileName)
+                            }
+                        }
+                    }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        parsed.onFailure { e ->
+                            Toast.makeText(this, "字幕解析失败：${e.message}", Toast.LENGTH_LONG).show()
+                        }.onSuccess { corpus ->
+                            if (corpus.wordCounts.isEmpty()) {
+                                Toast.makeText(this, "未在所选文件中识别到英文台词（支持 .srt/.vtt/.ass/.txt/.zip）", Toast.LENGTH_LONG).show()
+                            } else {
+                                promptSaveTvShowCorpus(SubtitleCorpusAnalyzer.inferShowTitle(fileName), corpus)
+                            }
+                        }
+                    }
+                }.apply { isDaemon = true }.start()
+            }
+        }
+    }
+
+    private fun promptSaveTvShowCorpus(defaultTitle: String, corpus: SubtitleCorpusAnalyzer.CorpusResult) {
+        UiKit.showBottomSheet(this, p = palette) { dialog, box ->
+            box.addView(TextView(this).apply {
+                text = "保存剧集词频统计"
+                setTextColor(palette.textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f)
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            box.addView(TextView(this).apply {
+                text = "已解析 ${corpus.episodeCount} 集 · 识别 ${corpus.wordCounts.size} 个不重复单词（共 ${corpus.totalTokens} 词次）。"
+                setTextColor(palette.textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setPadding(0, dp(6f), 0, dp(10f))
+            })
+            box.addView(UiKit.fieldLabel(this, "剧集 / 影片名称", palette))
+            val nameInput = UiKit.inputField(this, "例如 Friends / Sherlock", defaultTitle, p = palette)
+            box.addView(nameInput)
+
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(16f)
+                }
+            }
+            row.addView(
+                UiKit.button(this, "取消", palette.bgElevated, palette.textSecondary, rippleColor = palette.ripple) {
+                    dialog.dismiss()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply {
+                        marginEnd = dp(8f)
+                    }
+                },
+            )
+            row.addView(
+                UiKit.button(this, "保存并查看词频", palette.accent, palette.accentOnFill, rippleColor = palette.ripple) {
+                    val showName = nameInput.text?.toString()?.trim().orEmpty().ifBlank { defaultTitle }
+                    PolyglotRuntime.wordStats.addOrUpdateTvShow(showName, corpus)
+                    dialog.dismiss()
+                    Toast.makeText(this, "已添加剧集：$showName", Toast.LENGTH_SHORT).show()
+                    switchTab(1)
+                    vocabTab.openStatsDialog()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f)
+                },
+            )
+            box.addView(row)
         }
     }
 
@@ -365,11 +516,29 @@ class MainActivity : Activity() {
         return utf8
     }
 
+    private fun readBytesBounded(input: java.io.InputStream, maxBytes: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (total <= maxBytes) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) {
+                throw IllegalStateException("文件过大（超过 ${maxBytes / (1024 * 1024)} MB），请分批导入或压缩为字幕 ZIP")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     companion object {
+        private const val MAX_IMPORT_TEXT_BYTES = 25 * 1024 * 1024
         private const val STATE_CURRENT_TAB = "polyglot_current_tab"
         private const val REQ_IMPORT_FILE = 1001
         private const val REQ_EXPORT_FILE = 1002
         private const val REQ_SAF_BACKUP_CREATE = 1003
         private const val REQ_SAF_BACKUP_OPEN = 1004
+        private const val REQ_IMPORT_CORPUS = 1005
     }
 }

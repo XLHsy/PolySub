@@ -7,7 +7,7 @@ import android.content.res.Resources
 import android.widget.Toast
 import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.core.PolyglotRuntime
-import icu.nullptr.polyglot.util.DexKitRuntime
+import icu.nullptr.polyglot.util.DexKitSession
 import icu.nullptr.polyglot.util.findAndHookAfter
 import icu.nullptr.polyglot.util.findClass
 import icu.nullptr.polyglot.util.findConstructorExact
@@ -21,6 +21,7 @@ import icu.nullptr.polyglot.youtube.PlayerControlsHook
 import icu.nullptr.polyglot.youtube.SettingsHook
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 lateinit var module: ModuleEntry
@@ -83,10 +84,13 @@ class ModuleEntry : XposedModule() {
             )
             config = PolyglotRuntime.config
 
-            val tag = "${param.packageName}:${packageInfo.longVersionCode}"
-            DexKitRuntime.use(application.packageCodePath) {
-                logI(TAG, "DexKit bridge ready for $tag")
-
+            val apkLastMod = runCatching { File(application.packageCodePath).lastModified() }.getOrDefault(0L)
+            val cacheTag = "${param.packageName}:${packageInfo.longVersionCode}:$apkLastMod:${BuildConfig.VERSION_CODE}:v1"
+            DexKitSession(
+                apkPath = application.packageCodePath,
+                cacheTag = cacheTag,
+                cacheDir = PolyglotRuntime.fileManager.dexKitDir,
+            ).use { session ->
                 val hooks = listOf(
                     SettingsHook,
                     CaptionHook,
@@ -100,13 +104,13 @@ class ModuleEntry : XposedModule() {
                 for (hook in hooks) {
                     total += hook.totalHooks
                     runCatching {
-                        successful += hook.install(it)
+                        successful += hook.install(session)
                     }.onFailure { e ->
                         logE(TAG, "Error while installing hook ${hook.name}: ${e.message}")
                     }
                 }
 
-                logI(TAG, "$successful/$total hooks installed successfully")
+                logI(TAG, "$successful/$total hooks installed successfully (${session.statsSummary()})")
 
                 if (successful < total) {
                     val text = res.getQuantityString(

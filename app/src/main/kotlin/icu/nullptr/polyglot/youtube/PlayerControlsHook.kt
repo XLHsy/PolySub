@@ -25,13 +25,13 @@ import icu.nullptr.polyglot.core.PolyglotRuntime
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.ui.UiIcons
 import icu.nullptr.polyglot.ui.UiKit
+import icu.nullptr.polyglot.util.DexKitSession
 import icu.nullptr.polyglot.util.findAndHookAfter
 import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.util.logW
 import icu.nullptr.polyglot.youtube.ui.TranscriptDialog
 import icu.nullptr.polyglot.youtube.ui.WordCardDialog.dp
 import icu.nullptr.polyglot.youtube.ui.WordCardDialog.roundedBg
-import org.luckypray.dexkit.DexKitBridge
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlin.math.hypot
@@ -43,7 +43,7 @@ object PlayerControlsHook : BaseHook {
     private val translateButtons = WeakHashMap<View, View>()
     private val lrFloatingBars = WeakHashMap<View, View>()
     private val boundSubtitleButtons = WeakHashMap<View, Boolean>()
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     private var savedDragDx = 0f
     private var savedDragDy = 0f
@@ -52,12 +52,16 @@ object PlayerControlsHook : BaseHook {
 
     @Volatile
     private var lastCapsuleTouchUptimeMs = 0L
+    @Volatile
+    private var cachedSubtitleBtnId = 0
+    @Volatile
+    private var subtitleBtnIdResolved = false
 
     private val keepAliveExpiryRunnable = Runnable {
         refreshAllCapsuleVisibilities()
     }
 
-    override fun install(dexkit: DexKitBridge): Int {
+    override fun install(dexkit: DexKitSession): Int {
         findAndHookAfter(
             clazz = ViewGroup::class.java,
             methodName = "addView",
@@ -70,6 +74,10 @@ object PlayerControlsHook : BaseHook {
             if (child.isPlayerSubtitleButton()) {
                 parent.post { parent.ensureTranslateButtonAfter(child) }
             }
+        }
+
+        PolyglotRuntime.addStateChangeListener {
+            mainHandler.post { refreshAllCapsuleVisibilities() }
         }
 
         logD(name, "Hooked player controls addView")
@@ -532,8 +540,8 @@ object PlayerControlsHook : BaseHook {
         val weakLoopDrawable = WeakReference(loopDrawable)
         val weakExpandDrawable = WeakReference(expandDrawable)
         MediaSessionHook.addLoopListener { active ->
-            val lv = weakLoopView.get() ?: return@addLoopListener
-            val ld = weakLoopDrawable.get() ?: return@addLoopListener
+            val lv = weakLoopView.get() ?: return@addLoopListener false
+            val ld = weakLoopDrawable.get() ?: return@addLoopListener false
             val on = active != null
             ld.color = if (on) p.accentText else p.textPrimary
             weakExpandDrawable.get()?.color = if (on) p.accentText else p.textSecondary
@@ -542,6 +550,7 @@ object PlayerControlsHook : BaseHook {
             } else {
                 UiKit.clearRipple(lv.context.dp(18f), p.ripple)
             }
+            true
         }
         addExpanded(loopView)
 
@@ -754,10 +763,29 @@ object PlayerControlsHook : BaseHook {
         return cur as? Activity
     }
 
-    private fun View.isPlayerSubtitleButton(): Boolean =
-        id != View.NO_ID && runCatching {
-            resources.getResourceEntryName(id) == "player_subtitle_button"
+    private fun View.isPlayerSubtitleButton(): Boolean {
+        val viewId = id
+        if (viewId == View.NO_ID) return false
+        var targetId = cachedSubtitleBtnId
+        if (!subtitleBtnIdResolved) {
+            val resolved = runCatching {
+                resources.getIdentifier("player_subtitle_button", "id", context.packageName)
+            }.getOrDefault(0)
+            if (resolved != 0) {
+                cachedSubtitleBtnId = resolved
+                targetId = resolved
+                subtitleBtnIdResolved = true
+            } else if (context.packageName == "com.google.android.youtube") {
+                subtitleBtnIdResolved = true
+            }
+        }
+        if (targetId != 0) {
+            return viewId == targetId
+        }
+        return runCatching {
+            resources.getResourceEntryName(viewId) == "player_subtitle_button"
         }.getOrDefault(false)
+    }
 
     private fun View.isTranslateButton(): Boolean =
         tag == TRANSLATE_BUTTON_TAG || tag == LEGACY_TRANSLATE_BUTTON_TAG_BOUND

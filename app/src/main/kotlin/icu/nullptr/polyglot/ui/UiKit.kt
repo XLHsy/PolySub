@@ -577,7 +577,9 @@ object UiKit {
         dialog.window?.attributes = dialog.window?.attributes?.apply {
             y = activity.dp(14f)
         }
-        dialog.show()
+        if (!activity.isFinishing && !activity.isDestroyed) {
+            dialog.show()
+        }
         return dialog
     }
 

@@ -7,10 +7,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import icu.nullptr.polyglot.captions.CaptionCue
+import icu.nullptr.polyglot.util.DexKitSession
 import icu.nullptr.polyglot.util.findAndHookAfter
 import icu.nullptr.polyglot.util.hookAfter
 import icu.nullptr.polyglot.util.logD
-import org.luckypray.dexkit.DexKitBridge
 import java.lang.ref.WeakReference
 
 object MediaSessionHook : BaseHook {
@@ -24,9 +24,63 @@ object MediaSessionHook : BaseHook {
     @Volatile
     private var loopTarget: CaptionCue? = null
     @Volatile
-    private var lastMediaIdentity: String = ""
+    private var lastMediaTitle: String = ""
+    @Volatile
+    private var lastMediaKey: String = ""
+    @Volatile
+    private var lastMediaVideoId: String = ""
+    @Volatile
+    private var videoSwitchCount: Int = 0
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    internal data class MetadataTransition(
+        val newTitle: String,
+        val newKey: String,
+        val newVideoId: String,
+        val isNewVideo: Boolean,
+    )
+
+    internal fun evaluateMetadataTransition(
+        prevTitle: String,
+        prevKey: String,
+        prevVideoId: String,
+        incomingTitle: String,
+        incomingKey: String,
+        incomingVideoId: String,
+    ): MetadataTransition {
+        val hadPrevious = prevTitle.isNotBlank() || prevKey.isNotBlank()
+        if (!hadPrevious) {
+            return MetadataTransition(
+                newTitle = incomingTitle,
+                newKey = incomingKey,
+                newVideoId = incomingVideoId,
+                isNewVideo = false,
+            )
+        }
+        val sameKey = incomingKey.isNotEmpty() && prevKey.isNotEmpty() && incomingKey == prevKey
+        val sameTitleFillingKey = prevTitle == incomingTitle && (incomingKey.isEmpty() || prevKey.isEmpty())
+        val isSameVideo = sameKey || sameTitleFillingKey
+        val resolvedVideoId = when {
+            incomingVideoId.isNotBlank() -> incomingVideoId
+            isSameVideo -> prevVideoId
+            else -> ""
+        }
+        val resolvedKey = when {
+            incomingKey.isNotEmpty() -> incomingKey
+            isSameVideo -> prevKey
+            else -> ""
+        }
+        return MetadataTransition(
+            newTitle = incomingTitle,
+            newKey = resolvedKey,
+            newVideoId = resolvedVideoId,
+            isNewVideo = !isSameVideo,
+        )
+    }
+
+    private val YT_VIDEO_ID_EXACT = Regex("^[A-Za-z0-9_-]{11}$")
+    private val YT_THUMB_ID_REGEX = Regex("(?:/vi(?:_webp)?/|watch\\?v=|youtu\\.be/|/shorts/|/embed/)([A-Za-z0-9_-]{11})")
+
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val loopTicker = object : Runnable {
         override fun run() {
             val target = loopTarget ?: return
@@ -48,9 +102,9 @@ object MediaSessionHook : BaseHook {
         }
     }
 
-    private val loopListeners = java.util.concurrent.CopyOnWriteArrayList<(CaptionCue?) -> Unit>()
+    private val loopListeners = java.util.concurrent.CopyOnWriteArrayList<(CaptionCue?) -> Boolean>()
 
-    override fun install(dexkit: DexKitBridge): Int {
+    override fun install(dexkit: DexKitSession): Int {
         for (ctor in MediaSession::class.java.declaredConstructors) {
             ctor.isAccessible = true
             hookAfter(ctor) { chain, _ ->
@@ -83,20 +137,29 @@ object MediaSessionHook : BaseHook {
             val title = meta.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().trim()
             if (title.isBlank()) return@findAndHookAfter
 
-            // Ignore duration/artwork updates for the same video! YouTube frequently fires setMetadata
-            // first with duration=0 and a second later with the resolved duration, which previously
-            // triggered a false video-change reset and wiped the freshly loaded subtitle timeline.
-            val identity = if (id.isNotEmpty()) "$id|$title" else title
-            if (identity != lastMediaIdentity) {
-                val prevTitle = lastMediaIdentity.substringAfter('|', lastMediaIdentity)
-                val isSameTitleFillingId = prevTitle == title && (id.isEmpty() || !lastMediaIdentity.contains('|'))
-                val hadPrevious = lastMediaIdentity.isNotBlank()
-                lastMediaIdentity = identity
-                if (hadPrevious && !isSameTitleFillingId) {
-                    setLoopCue(null)
-                    CaptionHook.onHostVideoChanged("media_metadata")
-                }
+            val resolvedVideoId = extractYouTubeVideoId(id)
+                .ifBlank { extractYouTubeVideoId(meta.getString(MediaMetadata.METADATA_KEY_MEDIA_URI)) }
+                .ifBlank { extractYouTubeVideoId(meta.getString(MediaMetadata.METADATA_KEY_ART_URI)) }
+                .ifBlank { extractYouTubeVideoId(meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)) }
+                .ifBlank { extractYouTubeVideoId(meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)) }
+
+            // Ignore duration/artwork updates for the same video (including titles containing '|')!
+            val transition = evaluateMetadataTransition(
+                prevTitle = lastMediaTitle,
+                prevKey = lastMediaKey,
+                prevVideoId = lastMediaVideoId,
+                incomingTitle = title,
+                incomingKey = resolvedVideoId.ifBlank { id },
+                incomingVideoId = resolvedVideoId,
+            )
+            if (transition.isNewVideo) {
+                videoSwitchCount++
+                setLoopCue(null)
+                CaptionHook.onHostVideoChanged("media_metadata")
             }
+            lastMediaTitle = transition.newTitle
+            lastMediaKey = transition.newKey
+            lastMediaVideoId = transition.newVideoId
         }
 
         logD(name, "Hooked MediaSession playback state & transport controls")
@@ -111,6 +174,20 @@ object MediaSessionHook : BaseHook {
         runCatching { activeSessionRef?.get()?.controller }.getOrNull()
 
     fun isAvailable(): Boolean = controllerOrNull() != null
+
+    fun currentVideoTitle(): String = lastMediaTitle
+
+    fun currentVideoId(): String = lastMediaVideoId
+
+    fun isInitialVideo(): Boolean = videoSwitchCount == 0
+
+    fun extractYouTubeVideoId(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ""
+        if (YT_VIDEO_ID_EXACT.matches(trimmed)) return trimmed
+        YT_THUMB_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it }
+        return ""
+    }
 
     fun isPlaying(): Boolean {
         val state = runCatching { controllerOrNull()?.playbackState }.getOrNull() ?: latestState ?: return false
@@ -193,15 +270,20 @@ object MediaSessionHook : BaseHook {
         return targetCue
     }
 
-    fun addLoopListener(listener: (CaptionCue?) -> Unit) {
+    fun addLoopListener(listener: (CaptionCue?) -> Boolean) {
         loopListeners.add(listener)
     }
 
     private fun notifyLoopStateChanged() {
         val target = loopTarget
         mainHandler.post {
+            val dead = ArrayList<(CaptionCue?) -> Boolean>()
             for (l in loopListeners) {
-                runCatching { l(target) }
+                val keep = runCatching { l(target) }.getOrDefault(false)
+                if (!keep) dead += l
+            }
+            if (dead.isNotEmpty()) {
+                loopListeners.removeAll(dead.toSet())
             }
         }
     }

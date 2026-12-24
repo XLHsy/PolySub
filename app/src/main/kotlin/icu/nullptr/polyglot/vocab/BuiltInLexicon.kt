@@ -1,5 +1,7 @@
 package icu.nullptr.polyglot.vocab
 
+import icu.nullptr.polyglot.core.PolyglotRuntime
+
 object BuiltInLexicon {
     data class LexEntry(
         val word: String,
@@ -8,15 +10,131 @@ object BuiltInLexicon {
         val tag: String = "核心高频",
     )
 
-    private val entries: Map<String, LexEntry> by lazy {
+    private val starterEntries: Map<String, LexEntry> by lazy {
         starterLexList.associateBy { it.word }
     }
 
+    private val ieltsLock = Any()
+    private val zhenjingLock = Any()
+
+    @Volatile
+    private var cachedIeltsMap: Map<String, LexEntry>? = null
+
+    @Volatile
+    private var cachedZhenjingMap: Map<String, LexEntry>? = null
+
+    private fun ieltsEntriesMap(): Map<String, LexEntry> {
+        cachedIeltsMap?.let { return it }
+        if (!PolyglotRuntime.isReady()) return emptyMap()
+        synchronized(ieltsLock) {
+            cachedIeltsMap?.let { return it }
+            val loaded = loadEntriesFromAsset(IELTS_ASSET_NAME, defaultTag = "雅思核心")
+            if (loaded.isNotEmpty()) {
+                cachedIeltsMap = loaded
+            }
+            return loaded
+        }
+    }
+
+    private fun zhenjingEntriesMap(): Map<String, LexEntry> {
+        cachedZhenjingMap?.let { return it }
+        if (!PolyglotRuntime.isReady()) return emptyMap()
+        synchronized(zhenjingLock) {
+            cachedZhenjingMap?.let { return it }
+            val loaded = loadEntriesFromAsset(IELTS_ZHENJING_ASSET_NAME, defaultTag = "自然地理")
+            if (loaded.isNotEmpty()) {
+                cachedZhenjingMap = loaded
+            }
+            return loaded
+        }
+    }
+
+    fun warmUpAsync() {
+        if ((cachedIeltsMap != null && cachedZhenjingMap != null) || !PolyglotRuntime.isReady()) return
+        PolyglotRuntime.ioExecutor.execute {
+            ieltsEntriesMap()
+            zhenjingEntriesMap()
+        }
+    }
+
     fun lookup(rawWord: String): LexEntry? {
+        val zhenjing = zhenjingEntriesMap()
+        val ielts = ieltsEntriesMap()
         for (candidate in EnglishLemmatizer.candidates(rawWord)) {
-            entries[candidate]?.let { return it }
+            starterEntries[candidate]?.let { return it }
+            zhenjing[candidate]?.let { return it }
+            ielts[candidate]?.let { return it }
         }
         return null
+    }
+
+    fun isIeltsWord(rawWord: String): Boolean =
+        ieltsTier(rawWord) != null
+
+    fun ieltsTier(rawWord: String): String? {
+        val ielts = ieltsEntriesMap()
+        val zhenjing = zhenjingEntriesMap()
+        for (candidate in EnglishLemmatizer.candidates(rawWord)) {
+            ielts[candidate]?.let { return it.tag }
+            if (candidate in zhenjing) return "词汇真经"
+        }
+        return null
+    }
+
+    fun ieltsWordCount(): Int = ieltsEntriesMap().size
+
+    fun zhenjingWordCount(): Int = zhenjingEntriesMap().size
+
+    fun zhenjingChapters(): List<Pair<String, Int>> {
+        val counts = LinkedHashMap<String, Int>(24)
+        for (item in zhenjingEntriesMap().values) {
+            counts[item.tag] = (counts[item.tag] ?: 0) + 1
+        }
+        return counts.entries.map { it.key to it.value }
+    }
+
+    fun zhenjingEntries(chapterFilters: Set<String>? = null): List<LexEntry> {
+        val all = zhenjingEntriesMap().values
+        if (chapterFilters.isNullOrEmpty()) return all.toList()
+        return all.filter { it.tag in chapterFilters }
+    }
+
+    fun zhenjingPackVocabEntries(chapterFilters: Set<String>? = null): List<VocabEntry> {
+        val now = System.currentTimeMillis()
+        return zhenjingEntries(chapterFilters).mapIndexed { idx, item ->
+            VocabEntry(
+                word = item.word,
+                phonetic = item.phonetic,
+                meaning = item.meaning,
+                tags = "雅思, 词汇真经, ${item.tag}",
+                addedAt = now - idx,
+                updatedAt = now,
+            )
+        }
+    }
+
+    fun ieltsEntries(tierFilter: String? = null): List<LexEntry> {
+        val all = ieltsEntriesMap().values
+        return when (tierFilter) {
+            TIER_FILTER_ADVANCED -> all.filter { it.tag == "雅思高阶" }
+            TIER_FILTER_CORE_PLUS -> all.filter { it.tag == "雅思核心" || it.tag == "雅思高阶" }
+            TIER_FILTER_BASIC -> all.filter { it.tag == "雅思基础" }
+            else -> all.toList()
+        }
+    }
+
+    fun ieltsPackVocabEntries(tierFilter: String? = null): List<VocabEntry> {
+        val now = System.currentTimeMillis()
+        return ieltsEntries(tierFilter).mapIndexed { idx, item ->
+            VocabEntry(
+                word = item.word,
+                phonetic = item.phonetic,
+                meaning = item.meaning,
+                tags = "雅思, ${item.tag}",
+                addedAt = now - idx,
+                updatedAt = now,
+            )
+        }
     }
 
     fun starterPackVocabEntries(): List<VocabEntry> {
@@ -32,6 +150,50 @@ object BuiltInLexicon {
             )
         }
     }
+
+    fun parseTsv(rawText: String, defaultTag: String = "雅思核心"): Map<String, LexEntry> {
+        val map = LinkedHashMap<String, LexEntry>(4096)
+        rawText.lineSequence().forEach { line ->
+            if (line.isBlank()) return@forEach
+            val parts = line.split('\t')
+            if (parts.size < 3) return@forEach
+            val word = VocabEntry.normalizeWord(parts[0])
+            if (word.isEmpty()) return@forEach
+            val phonetic = parts[1].trim()
+            val meaning = parts[2].trim()
+            val tag = parts.getOrNull(3)?.trim().orEmpty().ifBlank { defaultTag }
+            map.putIfAbsent(word, LexEntry(word, phonetic, meaning, tag))
+        }
+        return map
+    }
+
+    private fun loadEntriesFromAsset(assetName: String, defaultTag: String): Map<String, LexEntry> {
+        if (!PolyglotRuntime.isReady()) return emptyMap()
+        return runCatching {
+            val map = LinkedHashMap<String, LexEntry>(4096)
+            PolyglotRuntime.res.assets.open(assetName).bufferedReader(Charsets.UTF_8).useLines { lines ->
+                for (line in lines) {
+                    if (line.isBlank()) continue
+                    val parts = line.split('\t')
+                    if (parts.size < 3) continue
+                    val word = VocabEntry.normalizeWord(parts[0])
+                    if (word.isEmpty()) continue
+                    val phonetic = parts[1].trim()
+                    val meaning = parts[2].trim()
+                    val tag = parts.getOrNull(3)?.trim().orEmpty().ifBlank { defaultTag }
+                    map.putIfAbsent(word, LexEntry(word, phonetic, meaning, tag))
+                }
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    const val IELTS_ASSET_NAME = "ielts_vocab.tsv"
+    const val IELTS_ZHENJING_ASSET_NAME = "ielts_zhenjing.tsv"
+    const val TIER_FILTER_ALL = "all"
+    const val TIER_FILTER_CORE_PLUS = "core_plus"
+    const val TIER_FILTER_ADVANCED = "advanced"
+    const val TIER_FILTER_BASIC = "basic"
 
     val stopWords: Set<String> = setOf(
         "a", "an", "the", "and", "or", "but", "if", "so", "as", "at", "by", "for", "from", "in",
@@ -54,8 +216,11 @@ object BuiltInLexicon {
         "minute", "idea", "kid", "body", "back", "parent", "face", "level", "door", "health",
         "person", "art", "war", "party", "result", "change", "morning", "reason", "girl", "guy",
         "moment", "air", "teacher", "force", "really", "actually", "literally", "basically",
-        "like", "going", "gonna", "wanna", "gotta", "yeah", "okay", "something", "nothing",
-        "everything", "anything", "someone", "everyone", "anyone", "today", "video", "youtube",
+        "like", "going", "gonna", "wanna", "gotta", "yeah", "okay", "alright", "then", "else",
+        "maybe", "please", "thank", "thanks", "sorry", "hey", "whoa", "anyway", "whatever", "without",
+        "myself", "yourself", "himself", "herself", "ourselves", "themselves",
+        "something", "nothing", "everything", "anything", "someone", "everyone", "anyone",
+        "somebody", "everybody", "anybody", "nobody", "today", "video", "youtube",
     )
 
     private val starterLexList = listOf(

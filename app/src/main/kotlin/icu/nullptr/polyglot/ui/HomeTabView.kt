@@ -62,6 +62,7 @@ class HomeTabView(context: Context) : ScrollView(context) {
     private val tapLookupSwitch: UiKit.PillSwitch
     private val autoPauseSwitch: UiKit.PillSwitch
     private val floatingLrSwitch: UiKit.PillSwitch
+    private val wordStatsSwitch: UiKit.PillSwitch
 
     private var previewMaskRevealed = false
 
@@ -482,6 +483,17 @@ class HomeTabView(context: Context) : ScrollView(context) {
         ) { PolyglotRuntime.config.showFloatingLrBar = it }
         floatingLrSwitch = sw4
         container.addView(r4)
+        container.addView(UiKit.divider(context, p = p))
+
+        val (r5, sw5) = UiKit.switchRow(
+            context = context,
+            title = "视频全词频记录（默认关闭）",
+            subtitle = "开启后统计看过视频里所有单词出现次数，关闭时不占额外内存",
+            initialChecked = PolyglotRuntime.config.wordStatsRecordingEnabled,
+            p = p,
+        ) { PolyglotRuntime.config.wordStatsRecordingEnabled = it }
+        wordStatsSwitch = sw5
+        container.addView(r5)
 
         addView(container)
         refreshState()
@@ -628,6 +640,7 @@ class HomeTabView(context: Context) : ScrollView(context) {
         tapLookupSwitch.setChecked(cfg.tapLookupEnabled, animate = false)
         autoPauseSwitch.setChecked(cfg.autoPauseOnLookup, animate = false)
         floatingLrSwitch.setChecked(cfg.showFloatingLrBar, animate = false)
+        wordStatsSwitch.setChecked(cfg.wordStatsRecordingEnabled, animate = false)
 
         refreshPreview()
     }

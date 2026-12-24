@@ -8,6 +8,7 @@ import icu.nullptr.polyglot.core.PolyglotBridge
 import icu.nullptr.polyglot.core.PolyglotRuntime
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class VocabRepository(
@@ -23,6 +24,7 @@ class VocabRepository(
     private val dirtyKeysForHostPush = ConcurrentHashMap.newKeySet<String>()
     private val pendingEncountersForHostPush = ConcurrentHashMap<String, Int>()
     private val versionCounter = AtomicLong(1L)
+    private val saveScheduled = AtomicBoolean(false)
     private var lastSyncedProviderVersion = -1L
 
     @Volatile
@@ -42,7 +44,7 @@ class VocabRepository(
     fun activeEntries(): List<VocabEntry> =
         entries.values
             .filter { !it.deleted }
-            .sortedByDescending { it.updatedAt }
+            .sortedWith(compareByDescending<VocabEntry> { it.updatedAt }.thenByDescending { it.addedAt })
 
     fun activeCount(): Int =
         entries.values.count { !it.deleted }
@@ -53,8 +55,20 @@ class VocabRepository(
     fun masteredCount(): Int =
         entries.values.count { !it.deleted && it.mastered }
 
+    fun dueReviewCount(nowMs: Long = System.currentTimeMillis()): Int =
+        entries.values.count { SrsScheduler.isDue(it, nowMs) }
+
     fun totalEncounters(): Int =
         entries.values.filter { !it.deleted }.sumOf { it.encounters }
+
+    fun recordReview(word: String, rating: SrsScheduler.Rating, nowMs: Long = System.currentTimeMillis()): VocabEntry? {
+        val key = VocabEntry.normalizeWord(word)
+        val existing = entries[key]?.takeIf { !it.deleted } ?: return null
+        val updated = SrsScheduler.applyReview(existing, rating, nowMs)
+        entries[key] = updated
+        onEntriesMutated(listOf(key))
+        return updated
+    }
 
     fun findActive(rawWord: String): VocabEntry? {
         val normalized = VocabEntry.normalizeWord(rawWord)
@@ -93,28 +107,78 @@ class VocabRepository(
         contextTranslation: String? = null,
         tags: String? = null,
         mastered: Boolean? = null,
+        videoId: String? = null,
+        videoTitle: String? = null,
+        videoTimestampMs: Long? = null,
+        allowClearFields: Boolean = false,
     ): VocabEntry? {
         val key = VocabEntry.normalizeWord(word)
         if (key.isEmpty() || key.none { it.isLetter() }) return null
         val now = System.currentTimeMillis()
         val existing = entries[key]
         val defaultLex = BuiltInLexicon.lookup(key)
+        val resolvedPhonetic = if (allowClearFields && phonetic != null) {
+            phonetic
+        } else {
+            phonetic?.takeIf { it.isNotBlank() }
+                ?: existing?.phonetic?.takeIf { it.isNotBlank() }
+                ?: defaultLex?.phonetic.orEmpty()
+        }
+        val resolvedMeaning = if (allowClearFields && meaning != null) {
+            meaning
+        } else {
+            meaning?.takeIf { it.isNotBlank() }
+                ?: existing?.meaning?.takeIf { it.isNotBlank() }
+                ?: defaultLex?.meaning.orEmpty()
+        }
+        val resolvedTags = if (allowClearFields && tags != null) {
+            tags
+        } else {
+            tags?.takeIf { it.isNotBlank() }
+                ?: existing?.tags.orEmpty()
+        }
+        val resolvedMastered = mastered ?: (if (existing?.deleted == true) false else existing?.mastered ?: false)
+        val resolvedProficiency = when {
+            resolvedMastered -> 100
+            existing == null || existing.deleted -> 0
+            existing.mastered && mastered == false -> existing.proficiency.coerceIn(0, 80).let { if (it >= 100) 60 else it }
+            else -> existing.proficiency.coerceIn(0, 100)
+        }
+        val resolvedVideoId = videoId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: (if (existing?.deleted == true) "" else existing?.videoId.orEmpty())
+        val resolvedVideoTitle = videoTitle?.trim()?.takeIf { it.isNotEmpty() }
+            ?: (if (existing?.deleted == true) "" else existing?.videoTitle.orEmpty())
+        val resolvedVideoTs = when {
+            videoTimestampMs != null && videoTimestampMs > 0L -> videoTimestampMs
+            !videoId.isNullOrBlank() -> videoTimestampMs?.coerceAtLeast(0L) ?: 0L
+            existing?.deleted == true -> 0L
+            else -> existing?.videoTimestampMs ?: 0L
+        }
         val updated = VocabEntry(
             word = key,
-            phonetic = phonetic?.takeIf { it.isNotBlank() }
-                ?: existing?.phonetic?.takeIf { it.isNotBlank() }
-                ?: defaultLex?.phonetic.orEmpty(),
-            meaning = meaning?.takeIf { it.isNotBlank() }
-                ?: existing?.meaning?.takeIf { it.isNotBlank() }
-                ?: defaultLex?.meaning.orEmpty(),
+            phonetic = resolvedPhonetic,
+            meaning = resolvedMeaning,
             contextSentence = contextSentence?.takeIf { it.isNotBlank() }
                 ?: existing?.contextSentence.orEmpty(),
             contextTranslation = contextTranslation?.takeIf { it.isNotBlank() }
                 ?: existing?.contextTranslation.orEmpty(),
-            tags = tags?.takeIf { it.isNotBlank() }
-                ?: existing?.tags.orEmpty(),
-            mastered = mastered ?: (if (existing?.deleted == true) false else existing?.mastered ?: false),
+            tags = resolvedTags,
+            mastered = resolvedMastered,
             encounters = if (existing?.deleted == true) 1 else (existing?.encounters ?: 0),
+            proficiency = resolvedProficiency,
+            reviewCount = if (existing?.deleted == true) 0 else (existing?.reviewCount ?: 0),
+            lapseCount = if (existing?.deleted == true) 0 else (existing?.lapseCount ?: 0),
+            easeFactor = if (existing?.deleted == true) 2.5f else (existing?.easeFactor?.takeIf { it in 1.3f..3.0f } ?: 2.5f),
+            intervalDays = if (existing?.deleted == true) 0 else (existing?.intervalDays ?: 0),
+            nextReviewAt = when {
+                resolvedMastered -> 0L
+                existing?.deleted == true -> 0L
+                else -> existing?.nextReviewAt ?: 0L
+            },
+            lastReviewedAt = if (existing?.deleted == true) 0L else (existing?.lastReviewedAt ?: 0L),
+            videoId = resolvedVideoId,
+            videoTitle = resolvedVideoTitle,
+            videoTimestampMs = resolvedVideoTs,
             addedAt = if (existing == null || existing.deleted) now else existing.addedAt,
             updatedAt = now,
             deleted = false,
@@ -207,6 +271,7 @@ class VocabRepository(
         var added = 0
         var updated = 0
         val mutatedKeys = ArrayList<String>()
+        val mergeNow = System.currentTimeMillis()
 
         for (item in incoming) {
             val key = item.normalizedKey()
@@ -219,26 +284,55 @@ class VocabRepository(
             )
             val local = entries[key]
             if (local == null) {
-                entries[key] = normalizedItem
+                if (isExpiredTombstone(normalizedItem, mergeNow)) continue
+                entries[key] = if (preferIncomingFieldsWhenBlankOnly && !normalizedItem.deleted) {
+                    normalizedItem.copy(updatedAt = maxOf(mergeNow, normalizedItem.updatedAt))
+                } else {
+                    normalizedItem
+                }
                 if (!normalizedItem.deleted) added++
                 mutatedKeys += key
                 continue
             }
 
             if (preferIncomingFieldsWhenBlankOnly && !normalizedItem.deleted) {
-                // Used when explicitly importing a user wordpack: resurrect if deleted, and enrich blank fields
-                // without overwriting richer user-edited local definitions!
-                val now = System.currentTimeMillis()
+                // Used when explicitly importing a user wordpack: resurrect if deleted, enrich blank fields,
+                // and restore imported SRS/proficiency/video progress without clobbering richer local progress!
                 val wasDeleted = local.deleted
+                val importHasProgress = normalizedItem.reviewCount > local.reviewCount ||
+                    normalizedItem.proficiency > local.proficiency ||
+                    normalizedItem.mastered
+                val resolvedMastered = if (wasDeleted) normalizedItem.mastered else (local.mastered || normalizedItem.mastered)
+                val resolvedProficiency = when {
+                    resolvedMastered -> 100
+                    wasDeleted -> normalizedItem.proficiency.coerceIn(0, 100)
+                    else -> maxOf(local.proficiency, normalizedItem.proficiency).coerceIn(0, 100)
+                }
+                val useImportedSrs = wasDeleted || importHasProgress
                 val merged = local.copy(
                     phonetic = if (wasDeleted) normalizedItem.phonetic.ifBlank { local.phonetic } else local.phonetic.ifBlank { normalizedItem.phonetic },
                     meaning = if (wasDeleted) normalizedItem.meaning.ifBlank { local.meaning } else local.meaning.ifBlank { normalizedItem.meaning },
                     contextSentence = local.contextSentence.ifBlank { normalizedItem.contextSentence },
                     contextTranslation = local.contextTranslation.ifBlank { normalizedItem.contextTranslation },
                     tags = if (wasDeleted) normalizedItem.tags.ifBlank { local.tags } else mergeTags(local.tags, normalizedItem.tags),
-                    mastered = if (wasDeleted) normalizedItem.mastered else local.mastered,
+                    mastered = resolvedMastered,
                     encounters = maxOf(local.encounters, normalizedItem.encounters),
-                    updatedAt = if (wasDeleted) maxOf(now, normalizedItem.updatedAt) else maxOf(local.updatedAt, normalizedItem.updatedAt),
+                    proficiency = resolvedProficiency,
+                    reviewCount = if (wasDeleted) normalizedItem.reviewCount else maxOf(local.reviewCount, normalizedItem.reviewCount),
+                    lapseCount = if (wasDeleted) normalizedItem.lapseCount else maxOf(local.lapseCount, normalizedItem.lapseCount),
+                    easeFactor = if (useImportedSrs) normalizedItem.easeFactor.takeIf { it in 1.3f..3.0f } ?: local.easeFactor else local.easeFactor,
+                    intervalDays = if (useImportedSrs) maxOf(local.intervalDays, normalizedItem.intervalDays) else local.intervalDays,
+                    nextReviewAt = when {
+                        resolvedMastered -> 0L
+                        useImportedSrs && normalizedItem.nextReviewAt > 0L -> normalizedItem.nextReviewAt
+                        else -> local.nextReviewAt
+                    },
+                    lastReviewedAt = maxOf(local.lastReviewedAt, normalizedItem.lastReviewedAt),
+                    videoId = local.videoId.ifBlank { normalizedItem.videoId },
+                    videoTitle = local.videoTitle.ifBlank { normalizedItem.videoTitle },
+                    videoTimestampMs = if (local.videoTimestampMs > 0L) local.videoTimestampMs else normalizedItem.videoTimestampMs,
+                    addedAt = if (wasDeleted) normalizedItem.addedAt else local.addedAt,
+                    updatedAt = if (wasDeleted) maxOf(mergeNow, normalizedItem.updatedAt) else maxOf(local.updatedAt, normalizedItem.updatedAt),
                     deleted = false,
                 )
                 if (merged != local) {
@@ -251,6 +345,11 @@ class VocabRepository(
 
             val winner = if (normalizedItem.updatedAt >= local.updatedAt) normalizedItem else local
             val loser = if (winner === normalizedItem) local else normalizedItem
+            val reviewWinner = when {
+                normalizedItem.lastReviewedAt > local.lastReviewedAt -> normalizedItem
+                local.lastReviewedAt > normalizedItem.lastReviewedAt -> local
+                else -> winner
+            }
             val merged = winner.copy(
                 phonetic = winner.phonetic.ifBlank { loser.phonetic },
                 meaning = winner.meaning.ifBlank { loser.meaning },
@@ -258,6 +357,20 @@ class VocabRepository(
                 contextTranslation = winner.contextTranslation.ifBlank { loser.contextTranslation },
                 tags = mergeTags(winner.tags, loser.tags),
                 encounters = maxOf(local.encounters, normalizedItem.encounters),
+                proficiency = if (winner.mastered) 100 else reviewWinner.proficiency.coerceIn(0, 100),
+                reviewCount = maxOf(local.reviewCount, normalizedItem.reviewCount),
+                lapseCount = maxOf(local.lapseCount, normalizedItem.lapseCount),
+                easeFactor = reviewWinner.easeFactor.takeIf { it in 1.3f..3.0f } ?: 2.5f,
+                intervalDays = reviewWinner.intervalDays.coerceAtLeast(0),
+                nextReviewAt = if (winner.mastered) 0L else reviewWinner.nextReviewAt.coerceAtLeast(0L),
+                lastReviewedAt = maxOf(local.lastReviewedAt, normalizedItem.lastReviewedAt),
+                videoId = winner.videoId.ifBlank { loser.videoId },
+                videoTitle = winner.videoTitle.ifBlank { loser.videoTitle },
+                videoTimestampMs = when {
+                    winner.videoId.isNotBlank() && winner.videoTimestampMs > 0L -> winner.videoTimestampMs
+                    winner.videoId.isBlank() || winner.videoId == loser.videoId -> loser.videoTimestampMs
+                    else -> winner.videoTimestampMs
+                },
             )
             if (merged != local) {
                 val wasActive = !local.deleted
@@ -331,8 +444,9 @@ class VocabRepository(
             val snapshotKeys = dirtyKeysForHostPush.toList()
             val dirtyEntries = snapshotKeys.mapNotNull { entries[it] }
             if (dirtyEntries.isNotEmpty()) {
-                val allOk = dirtyEntries.chunked(250).all { chunk ->
-                    runCatching {
+                var allOk = true
+                for (chunk in dirtyEntries.chunked(250)) {
+                    val reply = runCatching {
                         context.contentResolver.call(
                             PolyglotBridge.BASE_URI,
                             PolyglotBridge.METHOD_MERGE_VOCAB,
@@ -340,8 +454,16 @@ class VocabRepository(
                             Bundle().apply {
                                 putString(PolyglotBridge.KEY_VOCAB_JSON, gson.toJson(chunk))
                             },
-                        ) != null
-                    }.getOrDefault(false)
+                        )
+                    }.getOrNull()
+                    if (reply == null) {
+                        allOk = false
+                        break
+                    }
+                    val verAfter = reply.getLong(PolyglotBridge.KEY_VOCAB_VERSION, -1L)
+                    if (lastSyncedProviderVersion >= 0L && verAfter in lastSyncedProviderVersion..(lastSyncedProviderVersion + 1L)) {
+                        lastSyncedProviderVersion = verAfter
+                    }
                 }
                 if (allOk) {
                     dirtyKeysForHostPush.removeAll(snapshotKeys.toSet())
@@ -358,7 +480,7 @@ class VocabRepository(
             }
             if (snapshot.isNotEmpty()) {
                 val encoded = snapshot.entries.map { "${it.key}\t${it.value}" }.toTypedArray()
-                val ok = runCatching {
+                val reply = runCatching {
                     context.contentResolver.call(
                         PolyglotBridge.BASE_URI,
                         PolyglotBridge.METHOD_RECORD_ENCOUNTERS,
@@ -366,9 +488,14 @@ class VocabRepository(
                         Bundle().apply {
                             putStringArray(PolyglotBridge.KEY_WORDS_ARRAY, encoded)
                         },
-                    ) != null
-                }.getOrDefault(false)
-                if (!ok) {
+                    )
+                }.getOrNull()
+                if (reply != null) {
+                    val verAfter = reply.getLong(PolyglotBridge.KEY_VOCAB_VERSION, -1L)
+                    if (lastSyncedProviderVersion >= 0L && verAfter in lastSyncedProviderVersion..(lastSyncedProviderVersion + 1L)) {
+                        lastSyncedProviderVersion = verAfter
+                    }
+                } else {
                     for ((k, v) in snapshot) {
                         pendingEncountersForHostPush.merge(k, v, Int::plus)
                     }
@@ -442,18 +569,45 @@ class VocabRepository(
             .joinToString(", ")
     }
 
+    fun pruneExpiredTombstones(): Int {
+        val now = System.currentTimeMillis()
+        var removed = 0
+        for ((key, entry) in entries) {
+            if (isExpiredTombstone(entry, now) && entries.remove(key, entry)) {
+                removed++
+            }
+        }
+        if (removed > 0) {
+            versionCounter.incrementAndGet()
+            saveToDiskAsync()
+        }
+        return removed
+    }
+
+    private fun isExpiredTombstone(entry: VocabEntry, nowMs: Long): Boolean =
+        entry.deleted && entry.updatedAt > 0L && (nowMs - entry.updatedAt) > TOMBSTONE_RETENTION_MS
+
     private fun loadFromDisk() {
         if (!storeFile.exists()) return
+        var pruned = false
+        val now = System.currentTimeMillis()
         runCatching {
             val json = storeFile.readText(Charsets.UTF_8)
             val loaded = gson.fromJson<List<VocabEntry?>>(json, listType).orEmpty()
             for (rawEntry in loaded) {
                 val entry = sanitizeEntry(rawEntry) ?: continue
+                if (isExpiredTombstone(entry, now)) {
+                    pruned = true
+                    continue
+                }
                 val key = entry.normalizedKey()
                 if (key.isNotEmpty()) {
                     entries[key] = entry.copy(word = key)
                 }
             }
+        }
+        if (pruned) {
+            saveToDiskAsync()
         }
     }
 
@@ -465,6 +619,8 @@ class VocabRepository(
         if (raw == null) return null
         val safeWord = (raw.word as String?)?.trim().orEmpty()
         if (safeWord.isEmpty()) return null
+        val safeProficiency = if (raw.mastered) 100 else raw.proficiency.coerceIn(0, 100)
+        val safeEase = if (raw.easeFactor in 1.3f..3.0f) raw.easeFactor else 2.5f
         return VocabEntry(
             word = safeWord,
             phonetic = (raw.phonetic as String?).orEmpty(),
@@ -474,6 +630,16 @@ class VocabRepository(
             tags = (raw.tags as String?).orEmpty(),
             mastered = raw.mastered,
             encounters = raw.encounters.coerceAtLeast(0),
+            proficiency = safeProficiency,
+            reviewCount = raw.reviewCount.coerceAtLeast(0),
+            lapseCount = raw.lapseCount.coerceAtLeast(0),
+            easeFactor = safeEase,
+            intervalDays = raw.intervalDays.coerceAtLeast(0),
+            nextReviewAt = raw.nextReviewAt.coerceAtLeast(0L),
+            lastReviewedAt = raw.lastReviewedAt.coerceAtLeast(0L),
+            videoId = (raw.videoId as String?).orEmpty(),
+            videoTitle = (raw.videoTitle as String?).orEmpty(),
+            videoTimestampMs = raw.videoTimestampMs.coerceAtLeast(0L),
             addedAt = if (raw.addedAt > 0L) raw.addedAt else System.currentTimeMillis(),
             updatedAt = if (raw.updatedAt > 0L) raw.updatedAt else System.currentTimeMillis(),
             deleted = raw.deleted,
@@ -481,9 +647,10 @@ class VocabRepository(
     }
 
     private fun saveToDiskAsync() {
-        val snapshot = entries.values.toList()
+        if (!saveScheduled.compareAndSet(false, true)) return
         PolyglotRuntime.ioExecutor.execute {
-            saveSnapshotToDisk(snapshot)
+            saveScheduled.set(false)
+            saveSnapshotToDisk(entries.values.toList())
         }
     }
 
@@ -497,5 +664,9 @@ class VocabRepository(
                 tmp.delete()
             }
         }
+    }
+
+    private companion object {
+        const val TOMBSTONE_RETENTION_MS = 60L * 24L * 60L * 60L * 1000L
     }
 }

@@ -64,10 +64,11 @@ function renderPreview() {
   const sampleOrigPlain = 'This paradigm shift was unprecedented.';
   const sampleTrans = '这场范式转移是史无前例的。';
 
-  if (mode === 'blind_listening' && !blindRevealed) {
-    origEl.innerHTML = '<span style="color:#a1a1b0">盲听精听模式 · 点击此处偷看字幕</span>';
-    transEl.textContent = '';
-    hintEl.textContent = '盲听中：观影时按 S 重听，点击字幕区域即可揭晓';
+  if (mode === 'masked_translation' && !blindRevealed) {
+    origEl.innerHTML = sampleOrigHighlighted;
+    transEl.textContent = '· 轻点显示译文 ·';
+    transEl.style.color = '#94a3b8';
+    hintEl.textContent = '盲听遮罩：默认遮住中文译文，点击此处可揭晓';
     return;
   }
 
@@ -75,14 +76,14 @@ function renderPreview() {
     origEl.innerHTML = sampleOrigHighlighted;
     transEl.textContent = '';
     hintEl.textContent = '半沉浸模式：隐藏整句中文，生词照常高亮';
-  } else if (mode === 'bilingual_plain') {
+  } else if (mode === 'classic_translate') {
     origEl.textContent = sampleOrigPlain;
     transEl.textContent = sampleTrans;
     hintEl.textContent = '纯双语模式：干净对照，不标生词';
-  } else if (mode === 'blind_listening') {
+  } else if (mode === 'masked_translation') {
     origEl.innerHTML = sampleOrigHighlighted;
     transEl.textContent = sampleTrans;
-    hintEl.textContent = '已揭晓 · 再次点击恢复盲听隐藏';
+    hintEl.textContent = '已揭晓 · 再次点击恢复遮罩';
   } else {
     origEl.innerHTML = sampleOrigHighlighted;
     transEl.textContent = sampleTrans;
@@ -165,9 +166,13 @@ async function updateSharedConfig(partial) {
 
 async function detectYouTubeTab() {
   try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tabs = await chrome.tabs.query({
+      active: true,
+      currentWindow: true,
+      url: 'https://www.youtube.com/watch*',
+    });
     const tab = tabs?.[0];
-    if (tab?.id != null && typeof tab.url === 'string' && tab.url.startsWith('https://www.youtube.com/watch')) {
+    if (tab?.id != null) {
       activeYouTubeTabId = tab.id;
       $('btnToggleTranscript').classList.remove('hidden');
     }
@@ -178,7 +183,7 @@ async function detectYouTubeTab() {
 
 async function bindEvents() {
   $('previewStage').addEventListener('click', () => {
-    if (currentConfig?.learning_mode === 'blind_listening') {
+    if (currentConfig?.learning_mode === 'masked_translation') {
       blindRevealed = !blindRevealed;
       renderPreview();
     }

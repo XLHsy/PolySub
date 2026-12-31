@@ -1,10 +1,6 @@
 import { lookupWordRich, translateText } from '../shared/dictionary.js';
 import { analyzeSubtitleText, exportAnkiTsv, exportVocabCsv, parseVocabImport } from '../shared/importer.js';
-import { normalizeWord } from '../shared/lemmatizer.js';
 import {
-  buildIeltsVocabPack,
-  buildStarterVocabPack,
-  buildZhenjingVocabPack,
   getBuiltinTvPacks,
   getIeltsMap,
   getVocabTestBank,
@@ -16,7 +12,6 @@ import {
   lookupSynonymUpgrades,
 } from '../shared/lexicon.js';
 import {
-  applyReview,
   buildReviewQueue,
   isDue,
   previewIntervalLabel,
@@ -28,19 +23,47 @@ import {
   formattedTimestamp,
   hasVideoSource,
   loadState,
-  mergeTestHistory,
-  mergeVocabMaps,
-  mergeWordStats,
   needsAutoFill,
-  saveConfig,
-  saveTestHistory,
-  saveVocabMap,
-  saveWordStats,
   shortMeaning,
   sortActiveEntries,
   videoJumpUrl,
 } from '../shared/vocab-store.js';
 import { AdaptiveVocabSession, TEST_MODES } from '../shared/vocab-test.js';
+
+const BUILTIN_ALLOWED_HOSTS = new Set([
+  'www.youtube.com',
+  'www.googleapis.com',
+  'oauth2.googleapis.com',
+  'translate.googleapis.com',
+  'api.cognitive.microsofttranslator.com',
+  'api.dictionaryapi.dev',
+  'api.openai.com',
+  'dav.jianguoyun.com',
+  'api.github.com',
+  'gist.githubusercontent.com',
+  'cdn.jsdelivr.net',
+  'raw.githubusercontent.com',
+]);
+
+async function ensureOptionalOriginPermission(rawUrl) {
+  if (!rawUrl || !chrome?.permissions?.request) return true;
+  let u;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (!/^https?:$/.test(u.protocol)) return false;
+  if (BUILTIN_ALLOWED_HOSTS.has(u.hostname)) return true;
+  const originPattern = `${u.origin}/*`;
+  try {
+    const has = await chrome.permissions.contains({ origins: [originPattern] });
+    if (has) return true;
+    return await chrome.permissions.request({ origins: [originPattern] });
+  } catch {
+    return false;
+  }
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -553,26 +576,28 @@ async function openZhenjingModal() {
   `);
 
   $('zjClose').addEventListener('click', closeModal);
-  const runPack = async (pack) => {
-    const stats = mergeVocabMaps(appState.vocabMap, pack, { preferIncomingFieldsWhenBlankOnly: true });
-    await saveVocabMap(appState.vocabMap);
-    await sendBg({ type: 'NOTIFY_TABS' });
+  const runPack = async (packPayload) => {
+    const res = await sendBg({ type: 'IMPORT_BUILTIN_PACK', ...packPayload });
     closeModal();
     await reloadState();
-    showToast(`装入完成：新增 ${stats.added} 词，更新 ${stats.updated} 词（共 ${stats.totalActive} 词）`, 'ok');
+    if (res.ok && res.stats) {
+      showToast(`装入完成：新增 ${res.stats.added} 词，更新 ${res.stats.updated} 词（共 ${res.stats.totalActive} 词）`, 'ok');
+    } else {
+      showToast(res.error || '装入失败', 'err');
+    }
   };
 
-  $('packZjAll').addEventListener('click', async () => runPack(await buildZhenjingVocabPack(null)));
+  $('packZjAll').addEventListener('click', () => runPack({ packType: 'zhenjing' }));
   $('zjSelectAll').addEventListener('click', () => $('zjChapterGrid').querySelectorAll('input').forEach((i) => { i.checked = true; }));
   $('zjClearAll').addEventListener('click', () => $('zjChapterGrid').querySelectorAll('input').forEach((i) => { i.checked = false; }));
   $('btnImportSelectedZj').addEventListener('click', async () => {
     const chosen = Array.from($('zjChapterGrid').querySelectorAll('input:checked')).map((i) => i.value);
     if (chosen.length === 0) return showToast('请至少勾选一个章节', 'err');
-    await runPack(await buildZhenjingVocabPack(new Set(chosen)));
+    await runPack({ packType: 'zhenjing', chapters: chosen });
   });
-  $('packIeltsAll').addEventListener('click', async () => runPack(await buildIeltsVocabPack('all')));
-  $('packIeltsAdv').addEventListener('click', async () => runPack(await buildIeltsVocabPack('core_plus')));
-  $('packStarter').addEventListener('click', async () => runPack(buildStarterVocabPack()));
+  $('packIeltsAll').addEventListener('click', () => runPack({ packType: 'ielts', tierFilter: 'all' }));
+  $('packIeltsAdv').addEventListener('click', () => runPack({ packType: 'ielts', tierFilter: 'core_plus' }));
+  $('packStarter').addEventListener('click', () => runPack({ packType: 'starter' }));
 }
 
 function openImportExportModal() {
@@ -641,19 +666,15 @@ function openImportExportModal() {
     if (parsed.entries.length === 0 && !parsed.extras) {
       return showToast('未识别出有效词条', 'err');
     }
-    const stats = mergeVocabMaps(appState.vocabMap, parsed.entries, { preferIncomingFieldsWhenBlankOnly: true });
-    await saveVocabMap(appState.vocabMap);
-    if (parsed.extras?.wordStats) {
-      const mergedWs = mergeWordStats(appState.wordStats, parsed.extras.wordStats);
-      await saveWordStats(mergedWs);
-    }
-    if (parsed.extras?.vocabTestHistory) {
-      const mergedHist = mergeTestHistory(appState.vocabTestHistory, parsed.extras.vocabTestHistory);
-      await saveTestHistory(mergedHist);
-    }
-    await sendBg({ type: 'NOTIFY_TABS' });
+    const res = await sendBg({
+      type: 'MERGE_VOCAB',
+      entries: parsed.entries,
+      extras: parsed.extras,
+      preferIncomingFieldsWhenBlankOnly: true,
+    });
     closeModal();
     await reloadState();
+    const stats = res.stats || { added: 0, updated: 0 };
     showToast(`${parsed.detectedFormat} 导入成功：新增 ${stats.added}，更新 ${stats.updated}`, 'ok');
   });
 
@@ -686,48 +707,12 @@ function openImportExportModal() {
 
 async function runAutoFillMissing() {
   const btn = $('btnAutoFill');
-  const allActive = sortActiveEntries(appState.vocabMap);
-  const targets = allActive.filter(needsAutoFill);
-  if (targets.length === 0) return;
-
   btn.disabled = true;
-  let filled = 0;
+  btn.textContent = '补全中…';
   try {
-    // Pass 1: instant offline fill from built-in Zhenjing + IELTS lexicons
-    for (const e of targets) {
-      const hit = await lookupBuiltIn(e.word);
-      if (hit && ((hit.meaning && !e.meaning) || (hit.phonetic && !e.phonetic))) {
-        appState.vocabMap[e.word] = {
-          ...e,
-          phonetic: e.phonetic || hit.phonetic || '',
-          meaning: e.meaning || hit.meaning || '',
-          updatedAt: Date.now(),
-        };
-        filled++;
-      }
-    }
-
-    // Pass 2: online fill up to 25 remaining words per click so it stays snappy
-    const stillMissing = targets.filter((e) => needsAutoFill(appState.vocabMap[e.word])).slice(0, 25);
-    for (let i = 0; i < stillMissing.length; i++) {
-      btn.textContent = `补全中 ${i + 1}/${stillMissing.length}…`;
-      const e = appState.vocabMap[stillMissing[i].word];
-      const info = await lookupWordRich({ rawWord: e.word, savedEntry: e, config: appState.config }).catch(() => null);
-      if (info && ((info.phonetic && !e.phonetic) || (info.chineseMeaning && !e.meaning))) {
-        appState.vocabMap[e.word] = {
-          ...e,
-          phonetic: e.phonetic || info.phonetic || '',
-          meaning: e.meaning || info.chineseMeaning || '',
-          updatedAt: Date.now(),
-        };
-        filled++;
-      }
-    }
-
-    await saveVocabMap(appState.vocabMap);
-    await sendBg({ type: 'NOTIFY_TABS' });
+    const res = await sendBg({ type: 'AUTO_FILL_MISSING' });
     await reloadState();
-    showToast(`已补全 ${filled} 个词条的音标与释义`, 'ok');
+    showToast(`已补全 ${res.filled || 0} 个词条的音标与释义`, 'ok');
   } finally {
     btn.disabled = false;
     btn.textContent = '自动补全缺项';
@@ -861,11 +846,9 @@ function renderReviewTab() {
 async function submitFlashcardRating(rating) {
   const cur = reviewQueue[reviewIdx];
   if (!cur) return;
-  const latest = appState.vocabMap[cur.word] || cur;
-  const updated = applyReview(latest, rating);
+  const res = await sendBg({ type: 'RECORD_REVIEW', word: cur.word, rating });
+  const updated = res.entry || cur;
   appState.vocabMap[cur.word] = updated;
-  await saveVocabMap(appState.vocabMap);
-  await sendBg({ type: 'NOTIFY_TABS' });
 
   reviewDoneCount++;
   if (rating === Rating.AGAIN) {
@@ -999,18 +982,15 @@ function renderTestTab() {
         addedAt: now,
         updatedAt: now,
       }));
-      // Demote any previously mastered words that user missed in this test
-      for (const w of r.unknownWords) {
-        const cur = appState.vocabMap[normalizeWord(w.word)];
-        if (cur && !cur.deleted && cur.mastered) {
-          appState.vocabMap[cur.word] = { ...cur, mastered: false, proficiency: Math.min(60, cur.proficiency), updatedAt: now };
-        }
-      }
-      const stats = mergeVocabMaps(appState.vocabMap, entries, { preferIncomingFieldsWhenBlankOnly: true });
-      await saveVocabMap(appState.vocabMap);
-      await sendBg({ type: 'NOTIFY_TABS' });
+      const res = await sendBg({
+        type: 'MERGE_VOCAB',
+        entries,
+        demoteMasteredWords: r.unknownWords.map((w) => w.word),
+        preferIncomingFieldsWhenBlankOnly: true,
+      });
       await reloadState({ render: false });
       renderSidebar();
+      const stats = res.stats || { added: 0, updated: 0 };
       showToast(`已收录 ${r.unknownWords.length} 个薄弱词（新增 ${stats.added}，更新 ${stats.updated}）`, 'ok');
     });
     $('btnMarkKnowns')?.addEventListener('click', async () => {
@@ -1025,11 +1005,14 @@ function renderTestTab() {
         addedAt: now,
         updatedAt: now,
       }));
-      const stats = mergeVocabMaps(appState.vocabMap, entries, { preferIncomingFieldsWhenBlankOnly: true });
-      await saveVocabMap(appState.vocabMap);
-      await sendBg({ type: 'NOTIFY_TABS' });
+      const res = await sendBg({
+        type: 'MERGE_VOCAB',
+        entries,
+        preferIncomingFieldsWhenBlankOnly: true,
+      });
       await reloadState({ render: false });
       renderSidebar();
+      const stats = res.stats || { added: 0, updated: 0 };
       showToast(`已标记 ${r.knownWords.length} 个词为已掌握（新增 ${stats.added}，更新 ${stats.updated}）`, 'ok');
     });
     return;
@@ -1113,9 +1096,10 @@ async function handleTestAnswer(optIdx) {
         ieltsBandEstimate: report.ieltsBandEstimate,
         cefrLevel: report.cefrLevel,
       };
-      const mergedHist = mergeTestHistory([summary], appState.vocabTestHistory);
-      appState.vocabTestHistory = mergedHist;
-      await saveTestHistory(mergedHist);
+      const res = await sendBg({ type: 'ADD_TEST_HISTORY', summary });
+      if (res.ok && res.vocabTestHistory) {
+        appState.vocabTestHistory = res.vocabTestHistory;
+      }
       renderSidebar();
       renderTestTab();
     } else {
@@ -1188,26 +1172,11 @@ async function renderStatsTab() {
     body.querySelectorAll('[data-toggle-show]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const id = btn.dataset.toggleShow;
-        const existsIdx = appState.wordStats.tvShows.findIndex((x) => x.id === id);
-        if (existsIdx >= 0) {
-          appState.wordStats.tvShows.splice(existsIdx, 1);
-          showToast('已取消订阅该剧词频包');
-        } else {
-          const pack = builtinTvPacksCache.get(id);
-          if (!pack) return;
-          appState.wordStats.tvShows.unshift({
-            id: pack.id,
-            title: pack.title,
-            episodeCount: pack.episodeCount,
-            totalTokens: pack.totalTokens,
-            uniqueWordCount: pack.uniqueWordCount,
-            wordCounts: pack.wordCounts,
-            enabled: true,
-            importedAt: Date.now(),
-          });
-          showToast(`已订阅《${pack.title}》词频统计`, 'ok');
-        }
-        await saveWordStats(appState.wordStats);
+        const wasSub = appState.wordStats.tvShows.some((x) => x.id === id);
+        const pack = builtinTvPacksCache.get(id);
+        await sendBg({ type: 'UPDATE_WORD_STATS', action: 'TOGGLE_BUILTIN_SHOW', showId: id });
+        await reloadState({ render: false });
+        showToast(wasSub ? '已取消订阅该剧词频包' : `已订阅《${pack?.title || id}》词频统计`, wasSub ? '' : 'ok');
         renderSidebar();
         renderStatsTab();
       });
@@ -1241,24 +1210,24 @@ async function renderStatsTab() {
     $('inSubtitleFiles')?.addEventListener('change', async (ev) => {
       const files = Array.from(ev.target.files || []);
       if (files.length === 0) return;
+      const shows = [];
       for (const f of files) {
         const txt = await f.text();
         const parsed = analyzeSubtitleText(txt, f.name);
-        if (parsed.uniqueWordCount > 0) {
-          appState.wordStats.tvShows.unshift(parsed);
-        }
+        if (parsed.uniqueWordCount > 0) shows.push(parsed);
       }
-      await saveWordStats(appState.wordStats);
+      await sendBg({ type: 'UPDATE_WORD_STATS', action: 'ADD_LOCAL_SHOWS', shows });
+      await reloadState({ render: false });
       renderSidebar();
-      showToast(`已分析并加入 ${files.length} 份字幕词频`, 'ok');
+      showToast(`已分析并加入 ${shows.length} 份字幕词频`, 'ok');
       renderStatsTab();
     });
 
     body.querySelectorAll('[data-del-show]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const id = btn.dataset.delShow;
-        appState.wordStats.tvShows = appState.wordStats.tvShows.filter((s) => s.id !== id);
-        await saveWordStats(appState.wordStats);
+        await sendBg({ type: 'UPDATE_WORD_STATS', action: 'REMOVE_SHOW', showId: id });
+        await reloadState({ render: false });
         renderSidebar();
         renderStatsTab();
       });
@@ -1369,11 +1338,9 @@ async function renderStatsTab() {
         updatedAt: now,
       };
     }));
-    const stats = mergeVocabMaps(appState.vocabMap, pack, { preferIncomingFieldsWhenBlankOnly: true });
-    await saveVocabMap(appState.vocabMap);
-    await sendBg({ type: 'NOTIFY_TABS' });
+    const res = await sendBg({ type: 'MERGE_VOCAB', entries: pack, preferIncomingFieldsWhenBlankOnly: true });
     await reloadState();
-    showToast(`已批量收录 ${stats.added} 个高频生词`, 'ok');
+    showToast(`已批量收录 ${res.stats?.added || 0} 个高频生词`, 'ok');
   });
 
   $('btnExportFreqCsv')?.addEventListener('click', () => {
@@ -1384,10 +1351,8 @@ async function renderStatsTab() {
 
   $('btnClearYtStats')?.addEventListener('click', async () => {
     if (!confirm('确定清空本地 YouTube 观影词频记录吗？已订阅剧集不受影响。')) return;
-    appState.wordStats.youtubeWordCounts = {};
-    appState.wordStats.youtubeTotalTokens = 0;
-    appState.wordStats.watchedVideos = [];
-    await saveWordStats(appState.wordStats);
+    await sendBg({ type: 'UPDATE_WORD_STATS', action: 'CLEAR_YOUTUBE' });
+    await reloadState({ render: false });
     renderStatsTab();
     showToast('已清空 YouTube 观影词频');
   });
@@ -1405,10 +1370,16 @@ async function renderStatsTab() {
   });
 }
 
+function updateMsFieldVisibility() {
+  const isMs = $('selTranslator').value === 'microsoft';
+  document.querySelectorAll('.ms-only-field').forEach((el) => el.classList.toggle('hidden', !isMs));
+}
+
 // ==================== TAB 5: SETTINGS & SYNC ====================
 function renderSettingsTab() {
   const cfg = appState.config;
   $('syncLastSummary').textContent = cfg.last_sync_summary || '尚未同步';
+  $('setAutoSync').checked = cfg.auto_sync_enabled !== false;
 
   const provider = cfg.sync_provider || 'gdrive_oauth';
   document.querySelectorAll('#syncProviderTabs .provider-tab').forEach((b) => {
@@ -1443,6 +1414,9 @@ function renderSettingsTab() {
   $('inOpenAiEndpoint').value = cfg.openai_endpoint || 'https://api.openai.com/v1/chat/completions';
   $('inOpenAiModel').value = cfg.openai_model || 'gpt-4o-mini';
   $('inOpenAiKey').value = cfg.openai_api_key || '';
+  $('inMsKey').value = cfg.microsoft_api_key || '';
+  $('inMsRegion').value = cfg.microsoft_region || '';
+  updateMsFieldVisibility();
 
   // Subtitle style & switches
   $('selLearningMode').value = cfg.learning_mode || 'bilingual_highlight';
@@ -1575,8 +1549,15 @@ function bindAllEvents() {
   $('syncProviderTabs').addEventListener('click', async (ev) => {
     const tab = ev.target.closest('.provider-tab[data-provider]');
     if (!tab) return;
-    await saveConfig({ sync_provider: tab.dataset.provider });
+    await sendBg({ type: 'SAVE_CONFIG', partial: { sync_provider: tab.dataset.provider } });
     await reloadState();
+  });
+
+  $('setAutoSync').addEventListener('change', async (e) => {
+    await sendBg({ type: 'SAVE_CONFIG', partial: { auto_sync_enabled: e.target.checked } });
+    await reloadState({ render: false });
+    if (e.target.checked) sendBg({ type: 'TRIGGER_AUTO_SYNC_IF_DUE', minIntervalMs: 30000 }).catch(() => {});
+    showToast(e.target.checked ? '已开启无感自动云同步' : '已关闭自动云同步');
   });
 
   const doGoogleSignIn = async () => {
@@ -1598,35 +1579,57 @@ function bindAllEvents() {
   });
 
   $('btnSaveWebdav').addEventListener('click', async () => {
-    await saveConfig({
-      sync_provider: 'webdav',
-      webdav_url: $('inWebdavUrl').value.trim(),
-      webdav_path: $('inWebdavPath').value.trim() || 'PolySub/polysub_sync.json',
-      webdav_username: $('inWebdavUser').value.trim(),
-      webdav_password: $('inWebdavPass').value,
+    const webdavUrl = $('inWebdavUrl').value.trim();
+    const granted = await ensureOptionalOriginPermission(webdavUrl);
+    if (!granted) {
+      return showToast('需要授予该自定义 WebDAV 域名的访问权限才能同步', 'err');
+    }
+    await sendBg({
+      type: 'SAVE_CONFIG',
+      partial: {
+        sync_provider: 'webdav',
+        webdav_url: webdavUrl,
+        webdav_path: $('inWebdavPath').value.trim() || 'PolySub/polysub_sync.json',
+        webdav_username: $('inWebdavUser').value.trim(),
+        webdav_password: $('inWebdavPass').value,
+      },
     });
     await reloadState();
     showToast('已保存 WebDAV 配置', 'ok');
   });
 
   $('btnSaveGist').addEventListener('click', async () => {
-    await saveConfig({
-      sync_provider: 'gist',
-      gist_token: $('inGistToken').value.trim(),
-      gist_id: $('inGistId').value.trim(),
+    await sendBg({
+      type: 'SAVE_CONFIG',
+      partial: {
+        sync_provider: 'gist',
+        gist_token: $('inGistToken').value.trim(),
+        gist_id: $('inGistId').value.trim(),
+      },
     });
     await reloadState();
     showToast('已保存 GitHub Gist 配置', 'ok');
   });
 
+  $('selTranslator').addEventListener('change', updateMsFieldVisibility);
+
   $('btnSaveTranslation').addEventListener('click', async () => {
+    const oaEndpoint = $('inOpenAiEndpoint').value.trim();
+    if (($('selTranslator').value === 'openai' || $('inOpenAiKey').value.trim()) && oaEndpoint) {
+      const granted = await ensureOptionalOriginPermission(oaEndpoint);
+      if (!granted) {
+        return showToast('需要授予该自定义 AI 接口域名的访问权限', 'err');
+      }
+    }
     await saveSharedPartial({
       translator_provider: $('selTranslator').value,
       target_language: $('selTargetLang').value,
       bilingual_order: $('selBilingualOrder').value,
-      openai_endpoint: $('inOpenAiEndpoint').value.trim(),
+      openai_endpoint: oaEndpoint,
       openai_model: $('inOpenAiModel').value.trim() || 'gpt-4o-mini',
       openai_api_key: $('inOpenAiKey').value.trim(),
+      microsoft_api_key: $('inMsKey').value.trim(),
+      microsoft_region: $('inMsRegion').value.trim(),
     });
     showToast('已保存翻译设置', 'ok');
   });
@@ -1634,13 +1637,19 @@ function bindAllEvents() {
   $('btnTestTranslate').addEventListener('click', async () => {
     showToast('正在测试翻译连接…');
     try {
+      const oaEndpoint = $('inOpenAiEndpoint').value.trim();
+      if ($('selTranslator').value === 'openai' && oaEndpoint) {
+        await ensureOptionalOriginPermission(oaEndpoint);
+      }
       const testCfg = {
         ...appState.config,
         translator_provider: $('selTranslator').value,
         target_language: $('selTargetLang').value,
-        openai_endpoint: $('inOpenAiEndpoint').value.trim(),
+        openai_endpoint: oaEndpoint,
         openai_model: $('inOpenAiModel').value.trim() || 'gpt-4o-mini',
         openai_api_key: $('inOpenAiKey').value.trim(),
+        microsoft_api_key: $('inMsKey').value.trim(),
+        microsoft_region: $('inMsRegion').value.trim(),
       };
       const out = await translateText('Hello, welcome to PolySub.', testCfg);
       if (out) showToast(`翻译测试通过：${out}`, 'ok');
@@ -1693,9 +1702,16 @@ function bindAllEvents() {
 
 (async function bootstrap() {
   bindAllEvents();
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg?.type === 'EXTENSION_STATE_UPDATED') {
+      // Refresh UI seamlessly when background auto-sync or YouTube tab updates storage
+      reloadState({ render: activeTab !== 'test' || !testSession }).catch(() => {});
+    }
+  });
   await reloadState({ render: false });
   renderSidebar();
   const initialHash = (location.hash || '#vocab').replace(/^#/, '');
   const validTabs = ['vocab', 'review', 'test', 'stats', 'settings'];
   switchTab(validTabs.includes(initialHash) ? initialHash : 'vocab');
+  sendBg({ type: 'TRIGGER_AUTO_SYNC_IF_DUE' }).catch(() => {});
 })();

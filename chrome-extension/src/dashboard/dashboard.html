@@ -14,7 +14,7 @@
         <img src="../../icons/icon-48.png" alt="PolySub" width="28" height="28">
         <div>
           <div class="side-title">PolySub</div>
-          <div class="side-sub">Chrome &amp; Android v1.1</div>
+          <div class="side-sub">Chrome &amp; Android v1.1.1</div>
         </div>
       </div>
 
@@ -191,6 +191,11 @@
             <button type="button" class="provider-tab" data-provider="gist">GitHub Gist</button>
           </div>
 
+          <label class="switch-line" style="border-top:1px solid var(--border);margin-bottom:14px">
+            <span>无感自动云同步（已登录时，打开工作台或变更生词自动在后台双向合并）</span>
+            <input type="checkbox" id="setAutoSync" class="switch">
+          </label>
+
           <!-- Google One-Tap Panel -->
           <div class="provider-panel" id="panel-gdrive_oauth">
             <div id="googleSignedOutView">
@@ -279,6 +284,7 @@
               <span>翻译引擎</span>
               <select id="selTranslator">
                 <option value="google">Google 翻译（免费直连）</option>
+                <option value="microsoft">Microsoft 翻译</option>
                 <option value="openai">OpenAI 兼容大模型</option>
               </select>
             </label>
@@ -296,7 +302,8 @@
               <span>双语排列顺序</span>
               <select id="selBilingualOrder">
                 <option value="original_first">外语原文在上，译文在下</option>
-                <option value="translated_first">中文译文在上，原文在下</option>
+                <option value="translation_first">中文译文在上，原文在下</option>
+                <option value="translation_only">仅显示译文</option>
               </select>
             </label>
             <label class="field">
@@ -308,8 +315,16 @@
               <input type="text" id="inOpenAiModel" placeholder="gpt-4o-mini">
             </label>
             <label class="field">
-              <span>API Key（仅存本机，不同步至云端）</span>
+              <span>OpenAI API Key（仅存本机，不同步至云端）</span>
               <input type="password" id="inOpenAiKey" placeholder="sk-...">
+            </label>
+            <label class="field ms-only-field hidden">
+              <span>Microsoft Azure API Key（留空则自动回退免费通道）</span>
+              <input type="password" id="inMsKey" placeholder="可选 Azure Translator Key">
+            </label>
+            <label class="field ms-only-field hidden">
+              <span>Microsoft Azure 区域（可选）</span>
+              <input type="text" id="inMsRegion" placeholder="如 eastasia">
             </label>
           </div>
           <div class="form-footer">
@@ -332,8 +347,8 @@
               <select id="selLearningMode">
                 <option value="bilingual_highlight">双语高亮（推荐）</option>
                 <option value="semi_immersive">半沉浸（隐藏中文，标亮生词）</option>
-                <option value="blind_listening">盲听精听（隐藏全部，点击揭晓）</option>
-                <option value="bilingual_plain">纯双语对照（不标生词）</option>
+                <option value="masked_translation">盲听遮罩（隐藏译文，点击揭晓）</option>
+                <option value="classic_translate">纯双语对照（不标生词）</option>
               </select>
             </label>
             <label class="field">

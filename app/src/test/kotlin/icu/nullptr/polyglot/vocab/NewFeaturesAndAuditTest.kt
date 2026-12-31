@@ -328,4 +328,20 @@ class NewFeaturesAndAuditTest {
         assertTrue(reviewed.mastered)
         assertEquals(0L, reviewed.nextReviewAt)
     }
+
+    @Test
+    fun `drive appdata file listing extracts deduplicated ids in newest-first order`() {
+        val sampleJson = """
+            {
+              "files": [
+                {"id": "newest_id_1", "name": "polysub_sync.json", "modifiedTime": "2026-12-25T12:00:00Z"},
+                {"id": "older_dup_2", "name": "polysub_sync.json", "modifiedTime": "2026-12-25T11:59:00Z"},
+                {"id": "newest_id_1", "name": "polysub_sync.json"}
+              ]
+            }
+        """.trimIndent()
+        val ids = CloudSyncManager.extractAppDataFileIds(sampleJson)
+        assertEquals(listOf("newest_id_1", "older_dup_2"), ids)
+        assertTrue(CloudSyncManager.extractAppDataFileIds("{}").isEmpty())
+    }
 }

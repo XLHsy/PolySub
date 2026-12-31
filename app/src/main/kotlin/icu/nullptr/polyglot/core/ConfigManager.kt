@@ -64,6 +64,7 @@ class ConfigManager(
 
     // Cloud Sync settings (local + synced)
     var syncProvider: String by Pref("sync_provider", SYNC_GDRIVE_OAUTH, syncAcrossProcesses = false)
+    var autoSyncEnabled: Boolean by Pref("auto_sync_enabled", true, syncAcrossProcesses = false)
     var googleAuthMethod: String by Pref("google_auth_method", "", syncAcrossProcesses = false)
     var googleOAuthClientId: String by Pref("google_oauth_client_id", BuildConfig.GOOGLE_OAUTH_CLIENT_ID, syncAcrossProcesses = false)
     var googleOAuthClientSecret: String by Pref("google_oauth_client_secret", BuildConfig.GOOGLE_OAUTH_CLIENT_SECRET, syncAcrossProcesses = false)

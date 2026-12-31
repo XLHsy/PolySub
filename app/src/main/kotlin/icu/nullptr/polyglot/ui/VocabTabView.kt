@@ -7,7 +7,10 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
+import java.util.concurrent.atomic.AtomicLong
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
@@ -54,6 +57,9 @@ class VocabTabView(
     private var searchQuery = ""
     private var isAutoFilling = false
     private val displayedEntries = ArrayList<VocabEntry>()
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val refreshGeneration = AtomicLong(0L)
+    private val searchDebounceRunnable = Runnable { refreshList() }
 
     private val countSummaryView: TextView
     private val reviewToolBtn: LinearLayout
@@ -310,7 +316,12 @@ class VocabTabView(
             override fun afterTextChanged(s: Editable?) {
                 searchQuery = s?.toString().orEmpty()
                 clearSearchBtn.visibility = if (searchQuery.isNotEmpty()) View.VISIBLE else View.GONE
-                refreshList()
+                uiHandler.removeCallbacks(searchDebounceRunnable)
+                if (searchQuery.isEmpty()) {
+                    refreshList()
+                } else {
+                    uiHandler.postDelayed(searchDebounceRunnable, 120L)
+                }
             }
         })
         searchBox.addView(searchEditText)
@@ -602,19 +613,31 @@ class VocabTabView(
             })
         }
 
-    fun refreshList() {
-        val all = PolyglotRuntime.vocab.activeEntries()
-        val q = searchQuery.trim().lowercase()
-        val nowMs = System.currentTimeMillis()
+    private data class ComputedListSnapshot(
+        val totalCount: Int,
+        val dueCnt: Int,
+        val learningCnt: Int,
+        val masteredCnt: Int,
+        val ieltsCnt: Int,
+        val ytCnt: Int,
+        val missingCnt: Int,
+        val matched: List<VocabEntry>,
+    )
 
+    private fun computeListSnapshot(
+        all: List<VocabEntry>,
+        filter: Filter,
+        q: String,
+        nowMs: Long,
+    ): ComputedListSnapshot {
         var dueCnt = 0
         var learningCnt = 0
         var masteredCnt = 0
         var ieltsCnt = 0
         var ytCnt = 0
         var missingCnt = 0
+        val matched = ArrayList<VocabEntry>(minOf(all.size, 512))
 
-        displayedEntries.clear()
         for (item in all) {
             val isDue = SrsScheduler.isDue(item, nowMs)
             if (isDue) dueCnt++
@@ -627,7 +650,7 @@ class VocabTabView(
             if (isYt) ytCnt++
             if (item.needsAutoFill()) missingCnt++
 
-            val passFilter = when (activeFilter) {
+            val passFilter = when (filter) {
                 Filter.ALL -> true
                 Filter.DUE -> isDue
                 Filter.LEARNING -> !item.mastered
@@ -638,33 +661,50 @@ class VocabTabView(
             if (!passFilter) continue
             if (q.isNotEmpty()) {
                 val hit = item.word.contains(q) ||
-                    item.meaning.lowercase().contains(q) ||
-                    item.tags.lowercase().contains(q) ||
-                    item.contextSentence.lowercase().contains(q)
+                    item.meaning.contains(q, ignoreCase = true) ||
+                    item.tags.contains(q, ignoreCase = true) ||
+                    item.contextSentence.contains(q, ignoreCase = true) ||
+                    item.videoTitle.contains(q, ignoreCase = true)
                 if (!hit) continue
             }
-            displayedEntries += item
+            matched += item
         }
+        return ComputedListSnapshot(
+            totalCount = all.size,
+            dueCnt = dueCnt,
+            learningCnt = learningCnt,
+            masteredCnt = masteredCnt,
+            ieltsCnt = ieltsCnt,
+            ytCnt = ytCnt,
+            missingCnt = missingCnt,
+            matched = matched,
+        )
+    }
 
-        countSummaryView.text = "${all.size} 词"
-        reviewToolBtn.setButtonLabel(if (dueCnt > 0) "复习 $dueCnt" else "闪卡复习")
+    private fun applyListSnapshot(snap: ComputedListSnapshot) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        displayedEntries.clear()
+        displayedEntries.addAll(snap.matched)
 
-        if (all.isNotEmpty()) {
+        countSummaryView.text = "${snap.totalCount} 词"
+        reviewToolBtn.setButtonLabel(if (snap.dueCnt > 0) "复习 ${snap.dueCnt}" else "闪卡复习")
+
+        if (snap.totalCount > 0) {
             progressRow.visibility = View.VISIBLE
-            val ratio = (masteredCnt.toFloat() / all.size.toFloat()).coerceIn(0f, 1f)
+            val ratio = (snap.masteredCnt.toFloat() / snap.totalCount.toFloat()).coerceIn(0f, 1f)
             (progressFillView.layoutParams as LayoutParams).weight = ratio
             val restView = progressRow.findViewWithTag<View>("progress_rest")
             (restView?.layoutParams as? LayoutParams)?.weight = (1f - ratio).coerceAtLeast(0.001f)
             progressFillView.requestLayout()
-            progressLabelView.text = "已掌握 $masteredCnt/${all.size}"
+            progressLabelView.text = "已掌握 ${snap.masteredCnt}/${snap.totalCount}"
         } else {
             progressRow.visibility = View.GONE
         }
 
-        if (isAutoFilling || missingCnt > 0) {
+        if (isAutoFilling || snap.missingCnt > 0) {
             missingBanner.visibility = View.VISIBLE
             if (!isAutoFilling) {
-                missingBannerText.text = "$missingCnt 个词缺少音标或释义"
+                missingBannerText.text = "${snap.missingCnt} 个词缺少音标或释义"
                 autoFillBtn.setButtonLabel("补全")
             }
         } else {
@@ -672,12 +712,12 @@ class VocabTabView(
         }
 
         val counts = mapOf(
-            Filter.ALL to all.size,
-            Filter.DUE to dueCnt,
-            Filter.LEARNING to learningCnt,
-            Filter.MASTERED to masteredCnt,
-            Filter.IELTS to ieltsCnt,
-            Filter.YOUTUBE to ytCnt,
+            Filter.ALL to snap.totalCount,
+            Filter.DUE to snap.dueCnt,
+            Filter.LEARNING to snap.learningCnt,
+            Filter.MASTERED to snap.masteredCnt,
+            Filter.IELTS to snap.ieltsCnt,
+            Filter.YOUTUBE to snap.ytCnt,
         )
         val baseLabels = mapOf(
             Filter.ALL to "全部",
@@ -700,10 +740,36 @@ class VocabTabView(
             chip.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         }
 
-        emptyLibraryView.visibility = if (all.isEmpty()) View.VISIBLE else View.GONE
-        emptySearchView.visibility = if (all.isNotEmpty() && displayedEntries.isEmpty()) View.VISIBLE else View.GONE
+        emptyLibraryView.visibility = if (snap.totalCount == 0) View.VISIBLE else View.GONE
+        emptySearchView.visibility = if (snap.totalCount > 0 && displayedEntries.isEmpty()) View.VISIBLE else View.GONE
         listView.visibility = if (displayedEntries.isNotEmpty()) View.VISIBLE else View.GONE
         listAdapter.notifyDataSetChanged()
+    }
+
+    fun refreshList() {
+        val gen = refreshGeneration.incrementAndGet()
+        val filter = activeFilter
+        val q = searchQuery.trim().lowercase()
+        val approxCount = PolyglotRuntime.vocab.activeCount()
+
+        // Fast synchronous path for small vocabularies; background executor for large lexicons (e.g. 3,628+ Zhenjing)
+        if (approxCount <= 250) {
+            val snap = computeListSnapshot(PolyglotRuntime.vocab.activeEntries(), filter, q, System.currentTimeMillis())
+            applyListSnapshot(snap)
+            return
+        }
+
+        PolyglotRuntime.ioExecutor.execute {
+            if (gen != refreshGeneration.get()) return@execute
+            val all = PolyglotRuntime.vocab.activeEntries()
+            if (gen != refreshGeneration.get()) return@execute
+            val snap = computeListSnapshot(all, filter, q, System.currentTimeMillis())
+            uiHandler.post {
+                if (gen == refreshGeneration.get()) {
+                    applyListSnapshot(snap)
+                }
+            }
+        }
     }
 
     fun openStatsDialog() {

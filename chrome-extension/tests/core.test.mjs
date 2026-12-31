@@ -12,7 +12,7 @@ import {
   parseVocabTestBankTsv,
 } from '../src/shared/lexicon.js';
 import { applyReview, buildReviewQueue, previewIntervalLabel, Rating } from '../src/shared/srs.js';
-import { buildSyncPayloadFromState, extractGistContent } from '../src/shared/sync.js';
+import { buildSyncPayloadFromState, extractDriveFileIds, extractGistContent, isAutoSyncConfigured, parseOAuthHashToken } from '../src/shared/sync.js';
 import {
   DEFAULT_CONFIG,
   exportSharedConfig,
@@ -21,6 +21,7 @@ import {
   mergeVocabMaps,
   mergeWordStats,
   needsAutoFill,
+  normalizeConfigEnums,
   sortActiveEntries,
   videoJumpUrl,
 } from '../src/shared/vocab-store.js';
@@ -235,4 +236,61 @@ test('sync payload matches Android schemaVersion 1 and handles >1MB truncated Gi
   });
   assert.equal(fetchedUrl, 'https://gist.githubusercontent.com/user/123/raw/polysub_sync.json');
   assert.equal(content, payloadStr);
+});
+
+test('v1.1.1 audit fixes: enum normalization, Drive duplicate-file extraction, wordStats addedAt/watchedVideos, and auto-sync readiness', () => {
+  // 1. Legacy v1.1.0 Chrome UI enums normalize cleanly to Android/Overlay canonical enums
+  const norm = normalizeConfigEnums({
+    learning_mode: 'blind_listening',
+    bilingual_order: 'translated_first',
+  });
+  assert.equal(norm.learning_mode, 'masked_translation');
+  assert.equal(norm.bilingual_order, 'translation_first');
+  assert.equal(normalizeConfigEnums({ learning_mode: 'bilingual_plain' }).learning_mode, 'classic_translate');
+
+  // 2. Drive appDataFolder multi-file listing deduplicates in newest-first order
+  const ids = extractDriveFileIds({
+    files: [
+      { id: 'newest_1', name: 'polysub_sync.json' },
+      { id: 'older_dup_2', name: 'polysub_sync.json' },
+      { id: 'newest_1', name: 'polysub_sync.json' },
+    ],
+  });
+  assert.deepEqual(ids, ['newest_1', 'older_dup_2']);
+  assert.deepEqual(extractDriveFileIds({}), []);
+
+  // 3. wordStats aligns Android addedAt + legacy importedAt and merges watchedVideos
+  const ws = mergeWordStats(
+    {
+      youtubeTotalTokens: 100,
+      youtubeWordCounts: { paradigm: 2 },
+      watchedVideos: [{ title: 'Talk A', totalTokens: 50, uniqueWords: 12, lastWatchedAt: 1000 }],
+      tvShows: [{ id: 'dark', title: 'Dark', wordCounts: { cycle: 10 }, importedAt: 1000 }],
+    },
+    {
+      youtubeTotalTokens: 150,
+      youtubeWordCounts: { paradigm: 4 },
+      watchedVideos: [
+        { title: 'Talk A', totalTokens: 90, uniqueWords: 20, lastWatchedAt: 2000 },
+        { title: 'Talk B', totalTokens: 40, uniqueWords: 8, lastWatchedAt: 3000 },
+      ],
+      tvShows: [{ id: 'dark', title: 'Dark (Updated)', wordCounts: { cycle: 25 }, addedAt: 2000 }],
+    },
+  );
+  assert.equal(ws.watchedVideos.length, 2);
+  assert.equal(ws.watchedVideos[0].title, 'Talk B');
+  assert.equal(ws.watchedVideos[1].totalTokens, 90);
+  assert.equal(ws.tvShows[0].title, 'Dark (Updated)');
+  assert.equal(ws.tvShows[0].addedAt, 2000);
+
+  // 4. Auto-sync readiness check
+  assert.equal(isAutoSyncConfigured({ ...DEFAULT_CONFIG, auto_sync_enabled: true, google_account_email: '' }), false);
+  assert.equal(isAutoSyncConfigured({ ...DEFAULT_CONFIG, auto_sync_enabled: true, google_account_email: 'u@gmail.com' }), true);
+  assert.equal(isAutoSyncConfigured({ ...DEFAULT_CONFIG, auto_sync_enabled: false, google_account_email: 'u@gmail.com' }), false);
+
+  // 5. Edge/Chromium launchWebAuthFlow hash token parsing
+  const tok = parseOAuthHashToken('https://abcdef.chromiumapp.org/oauth2#access_token=ya29.test_tok&expires_in=3599&token_type=Bearer');
+  assert.equal(tok.accessToken, 'ya29.test_tok');
+  assert.equal(tok.expiresInSec, 3599);
+  assert.throws(() => parseOAuthHashToken('https://abcdef.chromiumapp.org/oauth2#error=access_denied'));
 });

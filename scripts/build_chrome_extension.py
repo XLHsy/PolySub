@@ -1,6 +1,8 @@
 """Syncs single-source-of-truth assets from Android into chrome-extension/,
 renders crisp PolySub PNG icons, and packages release/polysub-chrome-v1.1.0.zip."""
 
+import argparse
+import json
 import shutil
 import subprocess
 import tempfile
@@ -113,9 +115,40 @@ def render_icons():
         print(f"Rendered {p.name} ({p.stat().st_size:,} bytes)")
 
 
-def package_zip():
+def package_zip(cws: bool = False, edge: bool = False, cws_client_id: str = "", cws_key: str = "", web_client_id: str = ""):
     RELEASE_DIR.mkdir(parents=True, exist_ok=True)
-    zip_path = RELEASE_DIR / "polysub-chrome-v1.1.0.zip"
+    manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
+    version = manifest.get("version", "1.1.1")
+    if edge:
+        zip_path = RELEASE_DIR / f"polysub-edge-v{version}.zip"
+    elif cws:
+        zip_path = RELEASE_DIR / f"polysub-chrome-cws-v{version}.zip"
+    else:
+        zip_path = RELEASE_DIR / f"polysub-chrome-v{version}.zip"
+
+    manifest_override = None
+    sync_override = None
+    if cws or edge:
+        store_manifest = dict(manifest)
+        if cws_key:
+            store_manifest["key"] = cws_key
+        else:
+            store_manifest.pop("key", None)
+        if edge:
+            # Edge Partner Center does not use Chrome's native oauth2.client_id; keep clean manifest
+            # and inject Web OAuth Client ID into sync.js for launchWebAuthFlow if provided.
+            store_manifest.pop("oauth2", None)
+            if web_client_id:
+                sync_text = (EXT_DIR / "src" / "shared" / "sync.js").read_text(encoding="utf-8")
+                sync_override = sync_text.replace(
+                    "export const WEB_AUTH_CLIENT_ID = '';",
+                    f"export const WEB_AUTH_CLIENT_ID = '{web_client_id}';",
+                    1,
+                )
+        elif cws_client_id:
+            store_manifest["oauth2"] = {**store_manifest.get("oauth2", {}), "client_id": cws_client_id}
+        manifest_override = json.dumps(store_manifest, ensure_ascii=False, indent=2) + "\n"
+
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for file in sorted(EXT_DIR.rglob("*")):
             if file.is_dir():
@@ -123,12 +156,25 @@ def package_zip():
             rel = file.relative_to(EXT_DIR).as_posix()
             if rel.startswith(".") or rel.endswith(".pem") or "/tests/" in f"/{rel}":
                 continue
-            zf.write(file, rel)
+            if rel == "manifest.json" and manifest_override is not None:
+                zf.writestr(rel, manifest_override.encode("utf-8"))
+            elif rel == "src/shared/sync.js" and sync_override is not None:
+                zf.writestr(rel, sync_override.encode("utf-8"))
+            else:
+                zf.write(file, rel)
     print(f"Packaged {zip_path} ({zip_path.stat().st_size:,} bytes)")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cws-client-id", default="", help="Override oauth2.client_id for Chrome Web Store zip")
+    parser.add_argument("--cws-key", default="", help="Optional CWS public key for subsequent updates")
+    parser.add_argument("--web-client-id", default="", help="Google Web Application OAuth Client ID for Edge launchWebAuthFlow")
+    args = parser.parse_args()
+
     sync_assets()
     render_icons()
     if (EXT_DIR / "manifest.json").exists():
-        package_zip()
+        package_zip(cws=False)
+        package_zip(cws=True, cws_client_id=args.cws_client_id, cws_key=args.cws_key)
+        package_zip(edge=True, web_client_id=args.web_client_id)

@@ -76,6 +76,7 @@ class SettingsTabView(
     // Cloud Sync section (merged cleanly from former 4th tab)
     private val syncSummaryText: TextView
     private val syncNowBtn: LinearLayout
+    private val autoSyncSwitch: UiKit.PillSwitch
     private val syncAccountSummary: TextView
     private val syncChevron: ImageView
     private val syncConfigBody: LinearLayout
@@ -341,6 +342,20 @@ class SettingsTabView(
             },
         )
         container.addView(secondarySyncRow)
+        container.addView(UiKit.divider(context, p = p))
+
+        val (autoSyncRow, autoSw) = UiKit.switchRow(
+            context = context,
+            title = "无感自动云同步",
+            subtitle = "已登录时，打开应用或变更生词自动在后台双向合并",
+            initialChecked = cfg.autoSyncEnabled,
+            p = p,
+        ) { enabled ->
+            cfg.autoSyncEnabled = enabled
+            if (enabled) CloudSyncManager.triggerStartupAutoSyncIfDue(minIntervalMs = 30_000L)
+        }
+        autoSyncSwitch = autoSw
+        container.addView(autoSyncRow)
         container.addView(UiKit.divider(context, p = p))
 
         // Collapsible Cloud Account Config
@@ -826,6 +841,7 @@ class SettingsTabView(
         val cfg = PolyglotRuntime.config
         syncInputFieldsFromConfig(cfg)
         enabledSwitch.setChecked(cfg.enabled, animate = false)
+        autoSyncSwitch.setChecked(cfg.autoSyncEnabled, animate = false)
         providerValueView.text = SettingsOptions.providerLabel(cfg.provider)
         langValueView.text = SettingsOptions.languageLabel(cfg.targetLanguage)
         orderValueView.text = SettingsOptions.subtitleModeLabel(cfg.subtitleMode)
@@ -948,6 +964,9 @@ class SettingsTabView(
         GoogleDriveAuthManager.startNativeSignIn(activity, switchAccount = switchAccount) { outcome ->
             if (activity.isFinishing || activity.isDestroyed) return@startNativeSignIn
             refreshSyncUI()
+            if (outcome.success) {
+                CloudSyncManager.triggerStartupAutoSyncIfDue(minIntervalMs = 0L)
+            }
             if (outcome.needsSha1Setup) {
                 showGoogleAdvancedSetupSheet(fromError = true)
             } else if (!outcome.canceled) {

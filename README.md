@@ -34,12 +34,12 @@
 
 ### Android 端
 1. 环境要求：Android 9+（API 28+），已安装支持 libxposed API 101+ 的框架（如 **Vector** 或新版 **LSPosed**）。
-2. 在 [Releases](https://github.com/XLHsy/PolySub/releases) 下载 `PolySub-v1.1.0.apk`（包名 `io.github.xlhsy.polysub`）并安装。
+2. 在 [Releases](https://github.com/XLHsy/PolySub/releases) 下载 `PolySub-v1.1.1.apk`（包名 `io.github.xlhsy.polysub`）并安装。
 3. 在 LSPosed / Vector 管理器中启用 **PolySub** 并勾选作用域 **YouTube**，强行停止后重启 YouTube。
 4. 打开 PolySub App，点击「设置 → 使用 Google 账号一键登录」即可开启双端同步（或选用 WebDAV / GitHub Gist）。
 
 ### Chrome 扩展端
-1. 在 [Releases](https://github.com/XLHsy/PolySub/releases) 下载 `polysub-chrome-v1.1.0.zip` 并解压到任意固定目录（或直接使用本仓库的 `chrome-extension/` 目录）。
+1. 在 [Releases](https://github.com/XLHsy/PolySub/releases) 下载 `polysub-chrome-v1.1.1.zip` 并解压到任意固定目录（或直接使用本仓库的 `chrome-extension/` 目录）。
 2. 打开 Chrome 地址栏输入 `chrome://extensions/`，开启右上角 **开发者模式（Developer mode）**。
 3. 点击 **加载已解压的扩展程序（Load unpacked）**，选择解压后的目录。
 4. 扩展 ID 已通过 `manifest.json` 公钥固定为 `bjkpmigmghklnaeaplepmgmboeobmhfc`，点击浏览器工具栏 PolySub 图标或「打开学习工作台 → 设置与同步 → 使用 Google 账号一键登录」，即可与手机端实时同步同一份云端词库。
@@ -57,7 +57,7 @@
 
 ### Chrome 扩展打包与单测
 ```bash
-# 同步共享词库资源并生成 release/polysub-chrome-v1.1.0.zip
+# 同步共享词库资源并生成 release/polysub-chrome-v1.1.1.zip
 python scripts/build_chrome_extension.py
 
 # 运行 Chrome 扩展核心模块单元测试

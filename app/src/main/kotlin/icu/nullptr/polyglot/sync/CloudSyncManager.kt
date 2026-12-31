@@ -18,6 +18,7 @@ import java.util.Base64
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 object CloudSyncManager {
     enum class SyncMode {
@@ -40,6 +41,8 @@ object CloudSyncManager {
 
     const val SAF_DEFAULT_FILENAME = "polysub_backup.json"
     private const val GIST_FILENAME = "polysub_sync.json"
+    private const val AUTO_SYNC_DEBOUNCE_MS = 15_000L
+    private const val AUTO_SYNC_STARTUP_INTERVAL_MS = 5L * 60L * 1000L
     private val executor by lazy {
         Executors.newSingleThreadExecutor { r ->
             Thread(r, "PolyglotYT-CloudSync").apply { isDaemon = true }
@@ -47,28 +50,73 @@ object CloudSyncManager {
     }
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val compactGson = GsonBuilder().disableHtmlEscaping().create()
+    private val syncInFlight = AtomicBoolean(false)
+    private val autoSyncRunnable = Runnable { runSilentAutoSync() }
 
     private class DriveUnauthorizedException : IllegalStateException("HTTP 401")
     private class DriveNotFoundException : IllegalStateException("HTTP 404")
     private class GistNotFoundException : IllegalStateException("Gist HTTP 404")
 
+    fun isAutoSyncReady(): Boolean {
+        if (!PolyglotRuntime.isReady()) return false
+        val cfg = PolyglotRuntime.config
+        if (!cfg.autoSyncEnabled) return false
+        return when (cfg.syncProvider) {
+            ConfigManager.SYNC_GDRIVE_OAUTH -> GoogleDriveAuthManager.isSignedIn()
+            ConfigManager.SYNC_GIST -> cfg.gistToken.isNotBlank()
+            ConfigManager.SYNC_WEBDAV -> cfg.webdavUsername.isNotBlank() && cfg.webdavPassword.isNotBlank()
+            else -> false
+        }
+    }
+
+    fun scheduleAutoSyncDebounced(delayMs: Long = AUTO_SYNC_DEBOUNCE_MS) {
+        if (!isAutoSyncReady()) return
+        mainHandler.removeCallbacks(autoSyncRunnable)
+        mainHandler.postDelayed(autoSyncRunnable, delayMs)
+    }
+
+    fun triggerStartupAutoSyncIfDue(minIntervalMs: Long = AUTO_SYNC_STARTUP_INTERVAL_MS) {
+        if (!isAutoSyncReady()) return
+        val elapsed = System.currentTimeMillis() - PolyglotRuntime.config.lastSyncTimeMs
+        if (elapsed < minIntervalMs) return
+        runSilentAutoSync()
+    }
+
+    private fun runSilentAutoSync() {
+        if (!isAutoSyncReady() || syncInFlight.get()) return
+        syncAsync(SyncMode.BIDIRECTIONAL_MERGE, silentAuto = true) {}
+    }
+
     fun syncAsync(
         mode: SyncMode,
+        silentAuto: Boolean = false,
         onComplete: (SyncOutcome) -> Unit,
     ) {
+        mainHandler.removeCallbacks(autoSyncRunnable)
         executor.execute {
-            val outcome = runCatching {
-                when (PolyglotRuntime.config.syncProvider) {
-                    ConfigManager.SYNC_GDRIVE_OAUTH -> syncWithGoogleDriveOAuth(mode)
-                    ConfigManager.SYNC_GDRIVE_SAF -> syncWithSafDocument(mode)
-                    ConfigManager.SYNC_GIST -> syncWithGitHubGist(mode)
-                    else -> syncWithWebDav(mode)
+            if (silentAuto && !isAutoSyncReady()) return@execute
+            syncInFlight.set(true)
+            val outcome = try {
+                runCatching {
+                    when (PolyglotRuntime.config.syncProvider) {
+                        ConfigManager.SYNC_GDRIVE_OAUTH -> syncWithGoogleDriveOAuth(mode)
+                        ConfigManager.SYNC_GDRIVE_SAF -> syncWithSafDocument(mode)
+                        ConfigManager.SYNC_GIST -> syncWithGitHubGist(mode)
+                        else -> syncWithWebDav(mode)
+                    }
+                }.getOrElse { e ->
+                    SyncOutcome(false, "同步失败：${e.message ?: e.javaClass.simpleName}")
                 }
-            }.getOrElse { e ->
-                SyncOutcome(false, "同步失败：${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                syncInFlight.set(false)
             }
 
-            recordAndDispatchOutcome(outcome, onComplete)
+            if (silentAuto && !outcome.success) {
+                // Keep previous successful summary undisturbed on transient background network hiccups
+                mainHandler.post { onComplete(outcome) }
+            } else {
+                recordAndDispatchOutcome(outcome, onComplete)
+            }
         }
     }
 
@@ -164,53 +212,49 @@ object CloudSyncManager {
     }
 
     private fun syncWithGoogleDriveOAuth(mode: SyncMode): SyncOutcome {
-        var fileId = PolyglotRuntime.config.googleDriveFileId.trim()
-        if (fileId.isBlank()) {
-            fileId = withDriveTokenRetry { findAppDataFileId(it) }
-            if (fileId.isNotBlank()) {
-                PolyglotRuntime.config.googleDriveFileId = fileId
-            }
-        }
+        // Always list newest-first across appDataFolder so concurrent first-time syncs on two devices
+        // automatically self-heal into a single canonical polysub_sync.json file without split-brain.
+        val remoteIds = withDriveTokenRetry { listAppDataFileIds(it) }
+        var primaryId = remoteIds.firstOrNull().orEmpty()
+        val duplicateIds = if (remoteIds.size > 1) remoteIds.drop(1) else emptyList()
+        PolyglotRuntime.config.googleDriveFileId = primaryId
 
         var added = 0
         var updated = 0
-        if (fileId.isNotBlank() && mode != SyncMode.PUSH_OVERWRITE) {
-            val remote = withDriveTokenRetry { downloadDriveFileOrNull(it, fileId) }
-            if (remote == null) {
-                // Cached fileId no longer exists; re-query appDataFolder
-                fileId = withDriveTokenRetry { findAppDataFileId(it) }
-                PolyglotRuntime.config.googleDriveFileId = fileId
-                val retryRemote = if (fileId.isNotBlank()) {
-                    withDriveTokenRetry { downloadDriveFileOrNull(it, fileId) }
-                } else {
-                    null
+        if (remoteIds.isNotEmpty() && mode != SyncMode.PUSH_OVERWRITE) {
+            // Apply older duplicate copies first, then the freshest primary copy last so newest config wins
+            for ((idx, id) in remoteIds.asReversed().withIndex()) {
+                val remote = withDriveTokenRetry { downloadDriveFileOrNull(it, id) }
+                if (!remote.isNullOrBlank()) {
+                    val isNewest = idx == remoteIds.lastIndex
+                    val res = applyRemotePayload(
+                        remoteBody = remote,
+                        forceConfigOverwrite = mode == SyncMode.PULL_MERGE && isNewest,
+                    )
+                    added += res.first
+                    updated += res.second
                 }
-                if (!retryRemote.isNullOrBlank()) {
-                    val res = applyRemotePayload(retryRemote, forceConfigOverwrite = mode == SyncMode.PULL_MERGE)
-                    added = res.first
-                    updated = res.second
-                }
-            } else if (remote.isNotBlank()) {
-                val res = applyRemotePayload(remote, forceConfigOverwrite = mode == SyncMode.PULL_MERGE)
-                added = res.first
-                updated = res.second
             }
-        } else if (fileId.isBlank() && mode == SyncMode.PULL_MERGE) {
+        } else if (remoteIds.isEmpty() && mode == SyncMode.PULL_MERGE) {
             return SyncOutcome(false, "Google 云盘尚未找到备份文件，请先执行一次「立即双向同步」")
         }
 
         if (mode != SyncMode.PULL_MERGE) {
             val payload = buildSyncPayloadJson()
-            if (fileId.isBlank()) {
-                fileId = withDriveTokenRetry { createAppDataFile(it, payload) }
-                PolyglotRuntime.config.googleDriveFileId = fileId
+            if (primaryId.isBlank()) {
+                primaryId = withDriveTokenRetry { createAppDataFile(it, payload) }
+                PolyglotRuntime.config.googleDriveFileId = primaryId
             } else {
                 try {
-                    withDriveTokenRetry { updateDriveFile(it, fileId, payload) }
+                    withDriveTokenRetry { updateDriveFile(it, primaryId, payload) }
                 } catch (_: DriveNotFoundException) {
-                    // Cached remote file was deleted; recreate cleanly in appDataFolder
-                    fileId = withDriveTokenRetry { createAppDataFile(it, payload) }
-                    PolyglotRuntime.config.googleDriveFileId = fileId
+                    primaryId = withDriveTokenRetry { createAppDataFile(it, payload) }
+                    PolyglotRuntime.config.googleDriveFileId = primaryId
+                }
+            }
+            if (duplicateIds.isNotEmpty()) {
+                for (dupId in duplicateIds) {
+                    runCatching { withDriveTokenRetry { deleteDriveFileQuietly(it, dupId) } }
                 }
             }
         }
@@ -227,9 +271,22 @@ object CloudSyncManager {
         }
     }
 
-    private fun findAppDataFileId(accessToken: String): String {
+    internal fun extractAppDataFileIds(driveListJson: String): List<String> {
+        val files = runCatching {
+            JsonParser.parseString(driveListJson).asJsonObject.getAsJsonArray("files")
+        }.getOrNull() ?: return emptyList()
+        val out = ArrayList<String>(files.size())
+        for (el in files) {
+            val id = el.takeIf { it.isJsonObject }?.asJsonObject?.get("id")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+            if (id.isNotEmpty() && id !in out) out += id
+        }
+        return out
+    }
+
+    private fun listAppDataFileIds(accessToken: String): List<String> {
         val q = URLEncoder.encode("name='$GIST_FILENAME' and trashed=false", "UTF-8")
-        val url = "https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=$q&fields=files(id,name,modifiedTime)&pageSize=1"
+        val orderBy = URLEncoder.encode("modifiedTime desc", "UTF-8")
+        val url = "https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=$q&orderBy=$orderBy&fields=files(id,name,modifiedTime)&pageSize=10"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 15_000
@@ -243,12 +300,22 @@ object CloudSyncManager {
                 throw IllegalStateException("查询 Google 云盘失败 (HTTP ${conn.responseCode}): ${err.take(140)}")
             }
             val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val files = JsonParser.parseString(body).asJsonObject.getAsJsonArray("files")
-            if (files != null && files.size() > 0) {
-                files[0].asJsonObject.get("id")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
-            } else {
-                ""
-            }
+            extractAppDataFileIds(body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun deleteDriveFileQuietly(accessToken: String, fileId: String) {
+        val url = "https://www.googleapis.com/drive/v3/files/${URLEncoder.encode(fileId, "UTF-8")}"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "DELETE"
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            setRequestProperty("Authorization", "Bearer $accessToken")
+        }
+        try {
+            if (conn.responseCode == 401) throw DriveUnauthorizedException()
         } finally {
             conn.disconnect()
         }
@@ -468,7 +535,7 @@ object CloudSyncManager {
         }
         val vocabArr = root.get("vocab")?.toString().orEmpty()
         val incoming = PolyglotRuntime.vocab.parseEntriesJson(vocabArr)
-        val stats = PolyglotRuntime.vocab.mergeEntries(incoming, notifyBridge = true)
+        val stats = PolyglotRuntime.vocab.mergeEntries(incoming, notifyBridge = true, fromRemoteSync = true)
         root.get("vocabTestHistory")?.takeIf { it.isJsonArray }?.let { hist ->
             icu.nullptr.polyglot.vocab.VocabTestEngine.importAndMergeHistoryJson(hist.toString())
         }

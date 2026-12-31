@@ -24,11 +24,101 @@ const SYNC_FILENAME = 'polysub_sync.json';
 const DRIVE_FILES_API = 'https://www.googleapis.com/drive/v3/files';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3/files';
 const USERINFO_API = 'https://www.googleapis.com/oauth2/v3/userinfo';
+const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
+const GOOGLE_SCOPES = [
+  'https://www.googleapis.com/auth/drive.appdata',
+  'https://www.googleapis.com/auth/userinfo.email',
+  'https://www.googleapis.com/auth/userinfo.profile',
+].join(' ');
 
-function getAuthTokenAsync(interactive) {
+// Optional Web Application OAuth Client ID inside PolySub Drive Sync for Edge / Brave / Arc
+// (`chrome.identity.launchWebAuthFlow` -> `https://<ext-id>.chromiumapp.org/oauth2`).
+export const WEB_AUTH_CLIENT_ID = '';
+
+function isEdgeBrowser() {
+  return typeof navigator !== 'undefined' && /\bEdg\//.test(navigator.userAgent || '');
+}
+
+export function parseOAuthHashToken(redirectUrl) {
+  if (!redirectUrl || typeof redirectUrl !== 'string') return null;
+  const hashIdx = redirectUrl.indexOf('#');
+  const queryIdx = redirectUrl.indexOf('?');
+  const raw = hashIdx >= 0 ? redirectUrl.slice(hashIdx + 1) : (queryIdx >= 0 ? redirectUrl.slice(queryIdx + 1) : '');
+  if (!raw) return null;
+  const params = new URLSearchParams(raw);
+  const error = params.get('error');
+  if (error) throw new Error(`Google 授权失败：${error}`);
+  const token = params.get('access_token');
+  if (!token) return null;
+  const expiresIn = Math.max(60, Number(params.get('expires_in')) || 3500);
+  return { accessToken: token, expiresInSec: expiresIn };
+}
+
+function launchWebAuthFlowAsync(url, interactive) {
+  return new Promise((resolve, reject) => {
+    if (!chrome?.identity?.launchWebAuthFlow) {
+      reject(new Error('当前浏览器不支持扩展 OAuth 登录'));
+      return;
+    }
+    chrome.identity.launchWebAuthFlow({ url, interactive }, (responseUrl) => {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message || 'Google 登录已取消'));
+        return;
+      }
+      if (!responseUrl) {
+        reject(new Error('未收到 Google 授权回调'));
+        return;
+      }
+      resolve(responseUrl);
+    });
+  });
+}
+
+async function getTokenViaWebAuthFlow(interactive, { forceRefresh = false } = {}) {
+  const state = await loadState();
+  const cached = (state.config.google_web_access_token || '').trim();
+  const expiresAt = Number(state.config.google_web_token_expires_at) || 0;
+  if (!forceRefresh && cached && expiresAt > Date.now() + 60_000) {
+    return cached;
+  }
+
+  const clientId = (WEB_AUTH_CLIENT_ID || chrome.runtime.getManifest?.()?.oauth2?.web_client_id || '').trim();
+  if (!clientId) {
+    throw new Error('当前浏览器（如 Edge）需使用 WebAuth 通道登录 Google，请升级至包含 Edge OAuth 客户端的版本，或改用 WebDAV / GitHub Gist 同步');
+  }
+  const redirectUri = chrome.identity.getRedirectURL('oauth2');
+  const baseParams = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: 'token',
+    scope: GOOGLE_SCOPES,
+    include_granted_scopes: 'true',
+  });
+  if (state.config.google_account_email) {
+    baseParams.set('login_hint', state.config.google_account_email);
+  }
+
+  // Try silent refresh first if non-interactive
+  if (!interactive) {
+    baseParams.set('prompt', 'none');
+  }
+  const authUrl = `${GOOGLE_AUTH_URL}?${baseParams.toString()}`;
+  const respUrl = await launchWebAuthFlowAsync(authUrl, interactive);
+  const parsed = parseOAuthHashToken(respUrl);
+  if (!parsed?.accessToken) {
+    throw new Error('未能从 Google 授权回调解析访问令牌');
+  }
+  await saveConfig({
+    google_web_access_token: parsed.accessToken,
+    google_web_token_expires_at: Date.now() + parsed.expiresInSec * 1000,
+  });
+  return parsed.accessToken;
+}
+
+function getChromeNativeAuthToken(interactive) {
   return new Promise((resolve, reject) => {
     if (!chrome?.identity?.getAuthToken) {
-      reject(new Error('当前浏览器不支持 Chrome 原生 Google 一键登录（请使用 Chrome，或改用 WebDAV / GitHub Gist 同步）'));
+      reject(new Error('NO_GET_AUTH_TOKEN'));
       return;
     }
     chrome.identity.getAuthToken({ interactive }, (result) => {
@@ -46,14 +136,28 @@ function getAuthTokenAsync(interactive) {
   });
 }
 
-function removeCachedTokenAsync(token) {
-  return new Promise((resolve) => {
-    if (!token || !chrome?.identity?.removeCachedAuthToken) {
-      resolve();
-      return;
+async function getAuthTokenAsync(interactive, { forceRefresh = false } = {}) {
+  if (isEdgeBrowser()) {
+    return getTokenViaWebAuthFlow(interactive, { forceRefresh });
+  }
+  try {
+    return await getChromeNativeAuthToken(interactive);
+  } catch (err) {
+    const msg = String(err?.message || '');
+    const unsupported = msg === 'NO_GET_AUTH_TOKEN' ||
+      /not supported|not available|edge|OAuth2 not granted/i.test(msg);
+    if (unsupported && chrome?.identity?.launchWebAuthFlow) {
+      return getTokenViaWebAuthFlow(interactive, { forceRefresh });
     }
-    chrome.identity.removeCachedAuthToken({ token }, () => resolve());
-  });
+    throw err;
+  }
+}
+
+async function removeCachedTokenAsync(token) {
+  if (token && chrome?.identity?.removeCachedAuthToken && !isEdgeBrowser()) {
+    await new Promise((resolve) => chrome.identity.removeCachedAuthToken({ token }, () => resolve()));
+  }
+  await saveConfig({ google_web_access_token: '', google_web_token_expires_at: 0 });
 }
 
 async function fetchGoogleProfile(accessToken) {
@@ -95,12 +199,13 @@ export async function signInGoogleOneTap() {
 
 export async function signOutGoogle() {
   try {
-    const cached = await getAuthTokenAsync(false).catch(() => '');
+    const state = await loadState();
+    const cached = state.config.google_web_access_token || await getAuthTokenAsync(false).catch(() => '');
     if (cached) {
       await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(cached)}`, { method: 'POST' }).catch(() => {});
       await removeCachedTokenAsync(cached);
     }
-    if (chrome?.identity?.clearAllCachedAuthTokens) {
+    if (chrome?.identity?.clearAllCachedAuthTokens && !isEdgeBrowser()) {
       await new Promise((r) => chrome.identity.clearAllCachedAuthTokens(() => r()));
     }
   } catch {
@@ -110,21 +215,22 @@ export async function signOutGoogle() {
     google_account_email: '',
     google_account_name: '',
     google_drive_file_id: '',
+    google_web_access_token: '',
+    google_web_token_expires_at: 0,
   });
   return { success: true, message: '已退出 Google 账号' };
 }
 
 async function withGoogleTokenRetry(fn) {
-  let token = await getAuthTokenAsync(false).catch(async () => {
-    // If token isn't cached yet, try silent interactive prompt once
-    return getAuthTokenAsync(true);
-  });
+  let token = await getAuthTokenAsync(false).catch(async () => getAuthTokenAsync(true));
   try {
     return await fn(token);
   } catch (err) {
     if (err && err.status === 401) {
       await removeCachedTokenAsync(token);
-      token = await getAuthTokenAsync(false).catch(() => getAuthTokenAsync(true));
+      token = await getAuthTokenAsync(false, { forceRefresh: true }).catch(() =>
+        getAuthTokenAsync(true, { forceRefresh: true }),
+      );
       return await fn(token);
     }
     throw err;
@@ -175,16 +281,48 @@ export async function applyRemoteSyncPayload(remoteText, { forceConfigOverwrite 
   return mergeStats;
 }
 
-async function driveFindAppDataFileId(token) {
+export function isAutoSyncConfigured(cfg) {
+  if (!cfg || !cfg.auto_sync_enabled) return false;
+  const provider = cfg.sync_provider || 'gdrive_oauth';
+  if (provider === 'gdrive_oauth') return Boolean(cfg.google_account_email);
+  if (provider === 'webdav') return Boolean(cfg.webdav_username && cfg.webdav_password);
+  if (provider === 'gist') return Boolean(cfg.gist_token);
+  return false;
+}
+
+export function extractDriveFileIds(driveListObj) {
+  const files = Array.isArray(driveListObj?.files) ? driveListObj.files : [];
+  const seen = new Set();
+  const out = [];
+  for (const f of files) {
+    const id = typeof f?.id === 'string' ? f.id.trim() : '';
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+async function driveListAppDataFileIds(token) {
   const q = encodeURIComponent(`name='${SYNC_FILENAME}' and trashed=false`);
+  const orderBy = encodeURIComponent('modifiedTime desc');
   const resp = await fetch(
-    `${DRIVE_FILES_API}?spaces=appDataFolder&q=${q}&fields=files(id,name,modifiedTime)&pageSize=1`,
+    `${DRIVE_FILES_API}?spaces=appDataFolder&q=${q}&orderBy=${orderBy}&fields=files(id,name,modifiedTime)&pageSize=10`,
     { headers: { Authorization: `Bearer ${token}` } },
   );
   if (resp.status === 401) throw Object.assign(new Error('HTTP 401'), { status: 401 });
   if (!resp.ok) throw new Error(`查询 Google 云盘失败 (HTTP ${resp.status})`);
   const data = await resp.json();
-  return data.files?.[0]?.id || '';
+  return extractDriveFileIds(data);
+}
+
+async function driveDeleteFileQuietly(token, fileId) {
+  const resp = await fetch(`${DRIVE_FILES_API}/${encodeURIComponent(fileId)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (resp.status === 401) throw Object.assign(new Error('HTTP 401'), { status: 401 });
 }
 
 async function driveDownloadFileOrNull(token, fileId) {
@@ -249,49 +387,52 @@ async function syncGoogleDrive(mode) {
       state = await loadState();
     }
   }
-  let fileId = (state.config.google_drive_file_id || '').trim();
-  if (!fileId) {
-    fileId = await withGoogleTokenRetry((t) => driveFindAppDataFileId(t));
-    if (fileId) {
-      await saveConfig({ google_drive_file_id: fileId });
-    }
-  }
+
+  // Always list newest-first across appDataFolder so concurrent first-time syncs on two devices
+  // automatically self-heal into one canonical polysub_sync.json without split-brain.
+  const remoteIds = await withGoogleTokenRetry((t) => driveListAppDataFileIds(t));
+  let primaryId = remoteIds[0] || '';
+  const duplicateIds = remoteIds.length > 1 ? remoteIds.slice(1) : [];
+  await saveConfig({ google_drive_file_id: primaryId });
 
   let added = 0;
   let updated = 0;
-  if (fileId && mode !== 'PUSH_OVERWRITE') {
-    let remote = await withGoogleTokenRetry((t) => driveDownloadFileOrNull(t, fileId));
-    if (remote === null) {
-      fileId = await withGoogleTokenRetry((t) => driveFindAppDataFileId(t));
-      await saveConfig({ google_drive_file_id: fileId });
-      remote = fileId ? await withGoogleTokenRetry((t) => driveDownloadFileOrNull(t, fileId)) : null;
+  if (remoteIds.length > 0 && mode !== 'PUSH_OVERWRITE') {
+    const orderedOldestFirst = [...remoteIds].reverse();
+    for (let i = 0; i < orderedOldestFirst.length; i++) {
+      const id = orderedOldestFirst[i];
+      const remote = await withGoogleTokenRetry((t) => driveDownloadFileOrNull(t, id));
+      if (remote && remote.trim()) {
+        const isNewest = i === orderedOldestFirst.length - 1;
+        const res = await applyRemoteSyncPayload(remote, { forceConfigOverwrite: mode === 'PULL_MERGE' && isNewest });
+        added += res.added;
+        updated += res.updated;
+      }
     }
-    if (remote && remote.trim()) {
-      const res = await applyRemoteSyncPayload(remote, { forceConfigOverwrite: mode === 'PULL_MERGE' });
-      added = res.added;
-      updated = res.updated;
-    }
-  } else if (!fileId && mode === 'PULL_MERGE') {
+  } else if (remoteIds.length === 0 && mode === 'PULL_MERGE') {
     return { success: false, message: 'Google 云盘尚未找到备份文件，请先执行一次「立即双向同步」' };
   }
 
   if (mode !== 'PULL_MERGE') {
     state = await loadState();
     const payload = buildSyncPayloadFromState(state);
-    if (!fileId) {
-      fileId = await withGoogleTokenRetry((t) => driveCreateAppDataFile(t, payload));
-      await saveConfig({ google_drive_file_id: fileId });
+    if (!primaryId) {
+      primaryId = await withGoogleTokenRetry((t) => driveCreateAppDataFile(t, payload));
+      await saveConfig({ google_drive_file_id: primaryId });
     } else {
       try {
-        await withGoogleTokenRetry((t) => driveUpdateFile(t, fileId, payload));
+        await withGoogleTokenRetry((t) => driveUpdateFile(t, primaryId, payload));
       } catch (err) {
         if (err?.status === 404) {
-          fileId = await withGoogleTokenRetry((t) => driveCreateAppDataFile(t, payload));
-          await saveConfig({ google_drive_file_id: fileId });
+          primaryId = await withGoogleTokenRetry((t) => driveCreateAppDataFile(t, payload));
+          await saveConfig({ google_drive_file_id: primaryId });
         } else {
           throw err;
         }
       }
+    }
+    for (const dupId of duplicateIds) {
+      await withGoogleTokenRetry((t) => driveDeleteFileQuietly(t, dupId)).catch(() => {});
     }
   }
 
@@ -460,7 +601,7 @@ async function syncGitHubGist(mode) {
   };
 }
 
-export async function runCloudSync(mode = 'BIDIRECTIONAL_MERGE') {
+export async function runCloudSync(mode = 'BIDIRECTIONAL_MERGE', { silentAuto = false } = {}) {
   const state = await loadState();
   const provider = state.config.sync_provider || 'gdrive_oauth';
   let outcome;
@@ -474,6 +615,10 @@ export async function runCloudSync(mode = 'BIDIRECTIONAL_MERGE') {
     }
   } catch (err) {
     outcome = { success: false, message: `同步失败：${err?.message || String(err)}` };
+  }
+
+  if (silentAuto && !outcome.success) {
+    return outcome;
   }
 
   const now = Date.now();

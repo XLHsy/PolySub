@@ -267,6 +267,7 @@ class VocabRepository(
         incoming: Collection<VocabEntry>,
         preferIncomingFieldsWhenBlankOnly: Boolean = false,
         notifyBridge: Boolean = true,
+        fromRemoteSync: Boolean = false,
     ): MergeStats {
         var added = 0
         var updated = 0
@@ -382,7 +383,7 @@ class VocabRepository(
 
         if (mutatedKeys.isNotEmpty()) {
             if (notifyBridge) {
-                onEntriesMutated(mutatedKeys)
+                onEntriesMutated(mutatedKeys, triggerAutoSync = !fromRemoteSync)
             } else {
                 versionCounter.incrementAndGet()
                 saveToDiskAsync()
@@ -406,7 +407,7 @@ class VocabRepository(
                 .mapNotNull { sanitizeEntry(it) }
         }.getOrDefault(emptyList())
 
-    private fun onEntriesMutated(keys: List<String>) {
+    private fun onEntriesMutated(keys: List<String>, triggerAutoSync: Boolean = true) {
         versionCounter.incrementAndGet()
         saveToDiskAsync()
         if (isHostProcess) {
@@ -414,6 +415,9 @@ class VocabRepository(
             pushPendingHostChangesAsync()
         } else {
             notifyProviderChanged()
+            if (triggerAutoSync && PolyglotRuntime.isReady()) {
+                icu.nullptr.polyglot.sync.CloudSyncManager.scheduleAutoSyncDebounced()
+            }
         }
         if (PolyglotRuntime.isReady()) {
             PolyglotRuntime.notifyListeners()
@@ -565,7 +569,7 @@ class VocabRepository(
         return (a.split(',', '，') + b.split(',', '，'))
             .map { it.trim() }
             .filter { it.isNotEmpty() }
-            .distinct()
+            .distinctBy { it.lowercase() }
             .joinToString(", ")
     }
 
@@ -667,6 +671,6 @@ class VocabRepository(
     }
 
     private companion object {
-        const val TOMBSTONE_RETENTION_MS = 60L * 24L * 60L * 60L * 1000L
+        const val TOMBSTONE_RETENTION_MS = 90L * 24L * 60L * 60L * 1000L
     }
 }

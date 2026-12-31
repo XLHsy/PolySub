@@ -7,53 +7,173 @@
   if (window.__polysubOverlayInstalled) return;
   window.__polysubOverlayInstalled = true;
 
-  // Lightweight self-contained helpers (content scripts run as classic scripts in MV3)
+  // Full 1:1 Android-compatible lemmatizer (content scripts run as classic scripts in MV3)
   const IRREGULAR = {
     am: 'be', is: 'be', are: 'be', was: 'be', were: 'be', been: 'be', being: 'be',
-    has: 'have', had: 'have', having: 'have', does: 'do', did: 'do', done: 'do',
-    went: 'go', gone: 'go', came: 'come', saw: 'see', seen: 'see', took: 'take', taken: 'take',
-    gave: 'give', given: 'give', made: 'make', got: 'get', gotten: 'get', knew: 'know', known: 'know',
-    thought: 'think', found: 'find', told: 'tell', became: 'become', left: 'leave', felt: 'feel',
-    brought: 'bring', began: 'begin', begun: 'begin', kept: 'keep', held: 'hold', wrote: 'write',
-    written: 'write', stood: 'stand', heard: 'hear', meant: 'mean', met: 'meet', ran: 'run',
-    spoke: 'speak', spoken: 'speak', grew: 'grow', grown: 'grow', lost: 'lose', fell: 'fall',
-    fallen: 'fall', built: 'build', understood: 'understand', broke: 'break', broken: 'break',
-    spent: 'spend', rose: 'rise', risen: 'rise', drove: 'drive', driven: 'drive', bought: 'buy',
-    chose: 'choose', chosen: 'choose', caught: 'catch', taught: 'teach', fought: 'fight',
-    children: 'child', men: 'man', women: 'woman', people: 'person', criteria: 'criterion',
-    phenomena: 'phenomenon', analyses: 'analysis', crises: 'crisis', better: 'good', best: 'good',
-    worse: 'bad', worst: 'bad',
+    has: 'have', had: 'have', having: 'have', does: 'do', did: 'do', done: 'do', doing: 'do',
+    goes: 'go', went: 'go', gone: 'go', going: 'go',
+    took: 'take', taken: 'take', taking: 'take', takes: 'take',
+    made: 'make', making: 'make', makes: 'make',
+    got: 'get', gotten: 'get', getting: 'get',
+    gave: 'give', given: 'give', giving: 'give',
+    came: 'come', coming: 'come', saw: 'see', seen: 'see', seeing: 'see',
+    knew: 'know', known: 'know', thought: 'think', found: 'find', told: 'tell',
+    became: 'become', becoming: 'become', showed: 'show', shown: 'show',
+    left: 'leave', leaving: 'leave', felt: 'feel', putting: 'put',
+    brought: 'bring', began: 'begin', begun: 'begin', beginning: 'begin',
+    kept: 'keep', held: 'hold', wrote: 'write', written: 'write', writing: 'write',
+    stood: 'stand', heard: 'hear', meant: 'mean', met: 'meet',
+    ran: 'run', running: 'run', paid: 'pay', sat: 'sit', sitting: 'sit',
+    spoke: 'speak', spoken: 'speak', lay: 'lie', lain: 'lie', lying: 'lie',
+    led: 'lead', reading: 'read', grew: 'grow', grown: 'grow',
+    lost: 'lose', losing: 'lose', fell: 'fall', fallen: 'fall',
+    sent: 'send', built: 'build', understood: 'understand',
+    drew: 'draw', drawn: 'draw', broke: 'break', broken: 'break',
+    spent: 'spend', cutting: 'cut', rose: 'rise', risen: 'rise', rising: 'rise',
+    drove: 'drive', driven: 'drive', driving: 'drive', bought: 'buy',
+    wore: 'wear', worn: 'wear', chose: 'choose', chosen: 'choose', choosing: 'choose',
+    sought: 'seek', threw: 'throw', thrown: 'throw', caught: 'catch',
+    dealt: 'deal', won: 'win', winning: 'win',
+    forgot: 'forget', forgotten: 'forget', forgetting: 'forget',
+    sold: 'sell', fought: 'fight', bore: 'bear', borne: 'bear', born: 'bear',
+    taught: 'teach', ate: 'eat', eaten: 'eat', sang: 'sing', sung: 'sing',
+    struck: 'strike', stricken: 'strike', hung: 'hang',
+    shook: 'shake', shaken: 'shake', shaking: 'shake',
+    rode: 'ride', ridden: 'ride', riding: 'ride', fed: 'feed',
+    shot: 'shoot', drank: 'drink', drunk: 'drink', flew: 'fly', flown: 'fly',
+    slept: 'sleep', hid: 'hide', hidden: 'hide', hiding: 'hide',
+    stole: 'steal', stolen: 'steal', blew: 'blow', blown: 'blow',
+    sank: 'sink', sunk: 'sink', swam: 'swim', swum: 'swim', swimming: 'swim',
+    froze: 'freeze', frozen: 'freeze', freezing: 'freeze',
+    tore: 'tear', torn: 'tear', woke: 'wake', woken: 'wake', waking: 'wake',
+    bit: 'bite', bitten: 'bite', biting: 'bite', lent: 'lend',
+    dug: 'dig', digging: 'dig', spun: 'spin', spinning: 'spin',
+    stuck: 'stick', shrank: 'shrink', shrunk: 'shrink',
+    forgave: 'forgive', forgiven: 'forgive', overcame: 'overcome',
+    underwent: 'undergo', undergone: 'undergo', undertook: 'undertake', undertaken: 'undertake',
+    withdrew: 'withdraw', withdrawn: 'withdraw', withstood: 'withstand', arose: 'arise', arisen: 'arise',
+    children: 'child', people: 'person', men: 'man', women: 'woman',
+    feet: 'foot', teeth: 'tooth', mice: 'mouse', geese: 'goose',
+    analyses: 'analysis', crises: 'crisis', theses: 'thesis', hypotheses: 'hypothesis',
+    bases: 'basis', diagnoses: 'diagnosis', phenomena: 'phenomenon', criteria: 'criterion',
+    media: 'medium', data: 'datum', curricula: 'curriculum', stimuli: 'stimulus',
+    indices: 'index', indexes: 'index', matrices: 'matrix', vertices: 'vertex', appendices: 'appendix',
+    lives: 'life', wives: 'wife', knives: 'knife', leaves: 'leaf', halves: 'half',
+    selves: 'self', wolves: 'wolf', thieves: 'thief', shelves: 'shelf',
+    movies: 'movie', cookies: 'cookie', rookies: 'rookie', calories: 'calorie',
+    zombies: 'zombie', hoodies: 'hoodie', selfies: 'selfie',
+    better: 'good', best: 'good', worse: 'bad', worst: 'bad',
+    farther: 'far', further: 'far', farthest: 'far', furthest: 'far',
   };
 
+  const INVARIANT_BASE = new Set([
+    'series', 'species', 'news', 'always', 'sometimes', 'perhaps', 'towards', 'besides',
+    'lens', 'chaos', 'status', 'focus', 'campus', 'virus', 'bonus', 'corpus', 'consensus',
+    'bias', 'atlas', 'canvas', 'gas', 'bus', 'plus', 'thus', 'ethics', 'physics', 'politics',
+    'economics', 'mathematics', 'statistics', 'analytics', 'logistics', 'dynamics',
+    'morning', 'evening', 'ceiling', 'nothing', 'something', 'anything', 'everything',
+    'during', 'thing', 'ring', 'king', 'wing', 'spring', 'string', 'swing', 'sibling',
+    'offspring', 'underdog', 'water', 'matter', 'letter', 'center', 'member', 'number',
+    'order', 'power', 'paper', 'server', 'layer', 'chapter', 'character', 'career', 'corner',
+    'danger', 'dinner', 'error', 'factor', 'father', 'mother', 'brother', 'sister', 'finger',
+    'flower', 'folder', 'manner', 'master', 'meter', 'mirror', 'monster', 'nature', 'offer',
+    'owner', 'partner', 'pattern', 'quarter', 'river', 'shoulder', 'silver', 'summer',
+    'winter', 'theater', 'thunder', 'timber', 'tower', 'trigger', 'weather', 'wonder',
+    'never', 'ever', 'over', 'under', 'after', 'other', 'another', 'either', 'neither',
+    'rather', 'together', 'whether', 'however', 'whatever', 'whenever', 'wherever', 'super',
+    'proper', 'clever', 'eager', 'sober', 'tender', 'bitter', 'elder', 'inner', 'outer',
+    'upper', 'lower', 'former', 'latter', 'major', 'minor', 'prior', 'senior', 'junior',
+    'need', 'seed', 'weed', 'speed', 'bleed', 'breed', 'greed', 'creed', 'deed', 'reed',
+    'exceed', 'proceed', 'succeed', 'indeed', 'hundred', 'sacred', 'wicked', 'naked',
+    'beloved', 'hatred', 'kindred', 'unprecedented', 'analysis', 'crisis', 'basis', 'thesis',
+    'serious', 'various', 'obvious', 'previous', 'curious', 'famous', 'nervous', 'anxious',
+    'conscious', 'continuous', 'enormous', 'generous', 'numerous', 'precious', 'religious',
+    'ambitious', 'cautious', 'suspicious', 'ubiquitous', 'ambiguous', 'indigenous',
+  ]);
+
+  const SILENT_E_SFX = [
+    'at', 'iz', 'is', 'ut', 'iv', 'uc', 'ud', 'ir', 'ur', 'ag', 'ng', 'rg',
+    'lv', 'rv', 'nc', 'rc', 'bl', 'pl', 'tl', 'dl', 'gl', 'kl', 'eas', 'os',
+    'as', 'aus', 'ais', 'fus', 'mus', 'bus',
+  ];
+
   function normWord(raw) {
-    return String(raw || '').trim().toLowerCase().replace(/’/g, "'").replace(/\s+/g, ' ')
-      .replace(/^['".,;:!?()[\]{}]+|['".,;:!?()[\]{}]+$/g, '');
+    return String(raw || '').trim().toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ')
+      .replace(/^['"“”.,;:!?()[\]{}]+|['"“”.,;:!?()[\]{}]+$/g, '');
+  }
+
+  function stripContraction(w) {
+    if (w === "won't") return 'will';
+    if (w === "can't") return 'can';
+    if (w.endsWith("'s")) return w.slice(0, -2);
+    if (w.endsWith("s'")) return w.slice(0, -1);
+    if (w.endsWith("n't") || w.endsWith("'re") || w.endsWith("'ve") || w.endsWith("'ll")) return w.slice(0, -3);
+    if (w.endsWith("'d")) return w.slice(0, -2);
+    return w;
+  }
+
+  function hasDoubledConsonant(stem) {
+    if (stem.length < 3) return false;
+    const last = stem[stem.length - 1];
+    return last === stem[stem.length - 2] && !'aeiouwxy'.includes(last);
+  }
+
+  function prefersSilentE(stem) {
+    if (stem.length < 2) return false;
+    if (SILENT_E_SFX.some((s) => stem.endsWith(s))) return true;
+    const n = stem.length;
+    return n >= 3 && !'aeiouwxy'.includes(stem[n - 1]) && 'aeiou'.includes(stem[n - 2]) &&
+      !'aeiou'.includes(stem[n - 3]) && 'cgkvz'.includes(stem[n - 1]);
+  }
+
+  function morphReductions(w) {
+    const out = new Set();
+    if (w.endsWith('ies') && w.length > 4) out.add(w.slice(0, -3) + 'y');
+    else if (w.endsWith('ves') && w.length > 4) { out.add(w.slice(0, -3) + 'f'); out.add(w.slice(0, -3) + 'fe'); }
+    else if (w.endsWith('es') && w.length > 4) {
+      const s2 = w.slice(0, -2);
+      if (/(?:s|x|z|ch|sh|o)$/.test(s2)) { out.add(s2); out.add(w.slice(0, -1)); }
+      else { out.add(w.slice(0, -1)); out.add(s2); }
+    } else if (w.endsWith('s') && !w.endsWith('ss') && !w.endsWith('us') && !w.endsWith('is')) {
+      const s1 = w.slice(0, -1);
+      if (IRREGULAR[s1]) out.add(IRREGULAR[s1]);
+      out.add(s1);
+    }
+
+    if (w.endsWith('ied') && w.length > 4) out.add(w.slice(0, -3) + 'y');
+    else if (w.endsWith('ed') && !w.endsWith('eed') && w.length > 4) {
+      const s = w.slice(0, -2);
+      if (hasDoubledConsonant(s)) { out.add(s.slice(0, -1)); out.add(s); }
+      else if (prefersSilentE(s)) { out.add(s + 'e'); out.add(s); }
+      else { out.add(s); out.add(s + 'e'); }
+    }
+
+    if (w.endsWith('ying') && w.length > 5) out.add(w.slice(0, -4) + 'ie');
+    else if (w.endsWith('ing') && w.length > 5) {
+      const s = w.slice(0, -3);
+      if (hasDoubledConsonant(s) && !'lsz'.includes(s[s.length - 1])) { out.add(s.slice(0, -1)); out.add(s); }
+      else if (prefersSilentE(s)) { out.add(s + 'e'); out.add(s); }
+      else { out.add(s); out.add(s + 'e'); if (hasDoubledConsonant(s)) out.add(s.slice(0, -1)); }
+    }
+
+    if (w.endsWith('ier') && w.length > 4) out.add(w.slice(0, -3) + 'y');
+    else if (w.endsWith('iest') && w.length > 5) out.add(w.slice(0, -4) + 'y');
+    return Array.from(out).filter((x) => x.length >= 2);
   }
 
   function lemmaCandidates(raw) {
-    let w = normWord(raw);
-    if (!w) return [];
-    if (w.endsWith("'s") || w.endsWith("s'")) w = w.replace(/'s$|'$/, '');
-    const out = [w];
-    const add = (x) => { if (x && x.length >= 2 && !out.includes(x)) out.push(x); };
-    if (IRREGULAR[w]) add(IRREGULAR[w]);
-    if (w.length > 4 && w.endsWith('ing')) {
-      const s = w.slice(0, -3);
-      if (s.length >= 3 && s[s.length - 1] === s[s.length - 2]) add(s.slice(0, -1));
-      add(s + 'e'); add(s);
+    const normalized = normWord(raw);
+    if (!normalized) return [];
+    const stripped = stripContraction(normalized);
+    const out = new Set();
+    if (IRREGULAR[stripped]) out.add(IRREGULAR[stripped]);
+    if (IRREGULAR[normalized]) out.add(IRREGULAR[normalized]);
+    if (!INVARIANT_BASE.has(stripped) && stripped.length > 3 && !stripped.includes(' ')) {
+      for (const r of morphReductions(stripped)) out.add(r);
     }
-    if (w.length > 4 && w.endsWith('ed')) {
-      if (w.endsWith('ied')) add(w.slice(0, -3) + 'y');
-      const s = w.slice(0, -2);
-      if (s.length >= 3 && s[s.length - 1] === s[s.length - 2]) add(s.slice(0, -1));
-      add(s + 'e'); add(s);
-    }
-    if (w.length > 3 && w.endsWith('s')) {
-      if (w.endsWith('ies')) add(w.slice(0, -3) + 'y');
-      else if (/(?:ches|shes|xes|zes|sses|oes)$/.test(w)) add(w.slice(0, -2));
-      if (!w.endsWith('ss') && !w.endsWith('us') && !w.endsWith('is')) add(w.slice(0, -1));
-    }
-    return out;
+    out.add(stripped);
+    out.add(normalized);
+    return Array.from(out).filter((x) => x.length >= 2);
   }
 
   function shortMeaning(meaning, maxLen = 10) {
@@ -134,10 +254,21 @@
   let currentVideoId = '';
   let currentVideoTitle = '';
   let cues = []; // { startMs, endMs, text }
-  const translations = new Map(); // normalized text -> zh
+  const translations = new Map(); // normalized text -> zh (bounded LRU)
+  const MAX_TRANSLATION_CACHE = 1500;
   const pendingTrans = new Set();
   const revealedMasks = new Set();
   const recordedCueEncounters = new Set();
+
+  function setTranslationCached(key, val) {
+    if (!key || !val) return;
+    if (translations.has(key)) translations.delete(key);
+    else if (translations.size >= MAX_TRANSLATION_CACHE) {
+      const oldestKey = translations.keys().next().value;
+      translations.delete(oldestKey);
+    }
+    translations.set(key, val);
+  }
   let lastRenderedCueKey = '';
   let lastDomFallbackText = '';
   let activeCueIndex = -1;
@@ -389,7 +520,7 @@
     sendBg({ type: 'TRANSLATE_SINGLE', text: clean }).then((resp) => {
       pendingTrans.delete(clean);
       if (resp?.ok && resp.translation) {
-        translations.set(clean, resp.translation);
+        setTranslationCached(clean, resp.translation);
         lastRenderedCueKey = '';
         renderCurrentSubtitle(true);
         if (transcriptOpen) renderTranscriptList();
@@ -414,7 +545,7 @@
       toFetch.forEach((t, idx) => {
         pendingTrans.delete(t);
         const tr = resp?.translations?.[idx];
-        if (tr) translations.set(t, tr);
+        if (tr) setTranslationCached(t, tr);
       });
       lastRenderedCueKey = '';
       renderCurrentSubtitle(true);
@@ -939,7 +1070,7 @@
         missing.forEach((t, k) => {
           pendingTrans.delete(t);
           const val = resp?.translations?.[k];
-          if (val) translations.set(t, val);
+          if (val) setTranslationCached(t, val);
         });
         if (transcriptOpen) renderTranscriptList();
       });
@@ -1042,8 +1173,16 @@
     if (cues[idx]) setLoopCue(cues[idx]);
   }
 
-  function requestTracksFromMain() {
-    window.postMessage({ source: 'POLYSUB_ISO', type: 'REQUEST_TRACKS' }, '*');
+  function requestTracksFromMain(forceReload = false) {
+    window.postMessage(
+      {
+        source: 'POLYSUB_ISO',
+        type: 'REQUEST_TRACKS',
+        autoActivateCaptions: Boolean(config.enabled),
+        forceReload,
+      },
+      '*',
+    );
   }
 
   function resetForNewVideo(newVid) {
@@ -1055,10 +1194,15 @@
     lastRenderedCueKey = '';
     lastDomFallbackText = '';
     revealedMasks.clear();
+    recordedCueEncounters.clear();
     if (loopBadgeEl) loopBadgeEl.classList.remove('visible');
     if (stageEl) stageEl.innerHTML = '';
-    setTimeout(requestTracksFromMain, 600);
-    setTimeout(requestTracksFromMain, 2000);
+    bindActiveVideoEvents();
+    setTimeout(() => requestTracksFromMain(false), 500);
+    setTimeout(() => {
+      if (cues.length === 0 && location.pathname.startsWith('/watch')) requestTracksFromMain(false);
+    }, 2000);
+    sendBg({ type: 'TRIGGER_AUTO_SYNC_IF_DUE' }).catch(() => {});
   }
 
   // Listen to MAIN world timedtext & metadata messages
@@ -1127,33 +1271,97 @@
     }
   });
 
-  // Main polling loop (lightweight 120ms tick for crisp subtitle sync & SPA video change detection)
+  // Energy-saving event-driven playback sync:
+  // High-precision 110ms ticker runs ONLY while a /watch video is actively playing;
+  // paused videos, Home, and Search tabs consume 0% background polling CPU.
+  let playbackTickTimer = null;
+  let boundVideo = null;
   let lastUrl = '';
-  setInterval(() => {
+
+  function startPlaybackTicker() {
+    if (playbackTickTimer != null) return;
+    playbackTickTimer = setInterval(() => {
+      if (!location.pathname.startsWith('/watch')) {
+        stopPlaybackTicker();
+        return;
+      }
+      const v = currentVideoEl();
+      if (!v || v.paused || v.ended) {
+        renderCurrentSubtitle(false);
+        stopPlaybackTicker();
+        return;
+      }
+      renderCurrentSubtitle(false);
+    }, 110);
+  }
+
+  function stopPlaybackTicker() {
+    if (playbackTickTimer != null) {
+      clearInterval(playbackTickTimer);
+      playbackTickTimer = null;
+    }
+  }
+
+  function onVideoEvent() {
+    if (!location.pathname.startsWith('/watch')) {
+      stopPlaybackTicker();
+      return;
+    }
+    renderCurrentSubtitle(false);
+    const v = currentVideoEl();
+    if (v && !v.paused && !v.ended) startPlaybackTicker();
+    else stopPlaybackTicker();
+  }
+
+  function bindActiveVideoEvents() {
+    const v = currentVideoEl();
+    if (!v || v === boundVideo) {
+      if (v && !v.paused && !v.ended && location.pathname.startsWith('/watch')) startPlaybackTicker();
+      return;
+    }
+    if (boundVideo) {
+      ['play', 'playing', 'pause', 'ended', 'seeking', 'seeked', 'timeupdate', 'loadeddata'].forEach((evName) => {
+        boundVideo.removeEventListener(evName, onVideoEvent);
+      });
+    }
+    boundVideo = v;
+    ['play', 'playing', 'pause', 'ended', 'seeking', 'seeked', 'timeupdate', 'loadeddata'].forEach((evName) => {
+      v.addEventListener(evName, onVideoEvent, { passive: true });
+    });
+    onVideoEvent();
+  }
+
+  function checkRouteAndVideo() {
     if (location.href !== lastUrl) {
       lastUrl = location.href;
       const vid = new URLSearchParams(location.search).get('v') || '';
       if (location.pathname.startsWith('/watch') && vid && vid !== currentVideoId) {
         resetForNewVideo(vid);
       } else if (!location.pathname.startsWith('/watch')) {
+        stopPlaybackTicker();
         if (stageEl) stageEl.innerHTML = '';
         if (transcriptOpen) toggleTranscriptDrawer(false);
       }
     }
     if (location.pathname.startsWith('/watch')) {
-      renderCurrentSubtitle(false);
+      bindActiveVideoEvents();
     }
-  }, 120);
+  }
 
+  // Lightweight 1.5s SPA route & video-node replacement watchdog (zero DOM rendering when idle)
+  setInterval(checkRouteAndVideo, 1500);
+  window.addEventListener('popstate', checkRouteAndVideo);
   document.addEventListener('yt-navigate-finish', () => {
+    checkRouteAndVideo();
     const vid = new URLSearchParams(location.search).get('v') || '';
     if (vid && vid !== currentVideoId) resetForNewVideo(vid);
   });
 
   refreshStateFromBg().then(() => {
+    checkRouteAndVideo();
     if (location.pathname.startsWith('/watch')) {
       const vid = new URLSearchParams(location.search).get('v') || '';
-      resetForNewVideo(vid);
+      if (vid && vid !== currentVideoId) resetForNewVideo(vid);
     }
   });
 })();

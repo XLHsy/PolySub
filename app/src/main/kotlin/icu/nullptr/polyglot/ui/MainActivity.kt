@@ -193,6 +193,7 @@ class MainActivity : Activity() {
         super.onResume()
         PolyglotBridge.grantUriToYouTube(this)
         refreshActiveTab()
+        CloudSyncManager.triggerStartupAutoSyncIfDue()
     }
 
     override fun onDestroy() {

@@ -23,6 +23,13 @@ function normalizeGoogleLang(lang) {
   return l || 'zh-CN';
 }
 
+function normalizeMsLang(lang) {
+  const l = String(lang || 'zh-Hans').trim();
+  if (l === 'zh-CN') return 'zh-Hans';
+  if (l === 'zh-TW') return 'zh-Hant';
+  return l || 'zh-Hans';
+}
+
 export async function translateText(text, config = {}) {
   const clean = String(text || '').trim();
   if (!clean) return '';
@@ -34,6 +41,8 @@ export async function translateText(text, config = {}) {
   let translated = '';
   if (provider === 'openai' && config.openai_api_key) {
     translated = await translateWithOpenAi(clean, target, config);
+  } else if (provider === 'microsoft' && config.microsoft_api_key) {
+    translated = (await translateBatchWithMicrosoft([clean], config.target_language, config))[0] || '';
   } else {
     translated = await translateWithGoogle(clean, target);
   }
@@ -78,6 +87,24 @@ export async function translateBatch(texts, config = {}) {
       continue;
     }
 
+    if (provider === 'microsoft' && config.microsoft_api_key) {
+      try {
+        const msOut = await translateBatchWithMicrosoft(slice.map((x) => x.text), config.target_language, config);
+        if (msOut.length === slice.length) {
+          slice.forEach((item, k) => {
+            const val = (msOut[k] || '').trim();
+            if (val) {
+              cacheSet(item.key, val);
+              results[item.idx] = val;
+            }
+          });
+          continue;
+        }
+      } catch {
+        // Fall through to Google Translate fallback
+      }
+    }
+
     try {
       const joined = slice.map((x) => x.text).join(SEP);
       const out = await translateWithGoogle(joined, target);
@@ -116,6 +143,29 @@ async function translateWithGoogle(text, targetLang) {
   const data = await resp.json();
   if (!Array.isArray(data?.[0])) return '';
   return data[0].map((seg) => (Array.isArray(seg) ? seg[0] || '' : '')).join('').trim();
+}
+
+async function translateBatchWithMicrosoft(texts, rawTargetLang, config) {
+  const baseEndpoint = (config.microsoft_endpoint || 'https://api.cognitive.microsofttranslator.com/translate').trim();
+  const u = new URL(baseEndpoint);
+  if (!u.searchParams.get('api-version')) u.searchParams.set('api-version', '3.0');
+  u.searchParams.set('to', normalizeMsLang(rawTargetLang));
+  const headers = {
+    'Ocp-Apim-Subscription-Key': config.microsoft_api_key.trim(),
+    'Content-Type': 'application/json; charset=UTF-8',
+  };
+  if ((config.microsoft_region || '').trim()) {
+    headers['Ocp-Apim-Subscription-Region'] = config.microsoft_region.trim();
+  }
+  const resp = await fetch(u.toString(), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(texts.map((t) => ({ Text: t }))),
+  });
+  if (!resp.ok) throw new Error(`Microsoft Translator HTTP ${resp.status}`);
+  const arr = await resp.json();
+  if (!Array.isArray(arr)) return [];
+  return arr.map((item) => String(item?.translations?.[0]?.text || '').trim());
 }
 
 async function translateWithOpenAi(text, targetLang, config) {

@@ -34,9 +34,12 @@ export const DEFAULT_CONFIG = Object.freeze({
   config_updated_at: 0,
   // Local-only sync & UI prefs (never exported to shared config)
   sync_provider: 'gdrive_oauth',
+  auto_sync_enabled: true,
   google_account_email: '',
   google_account_name: '',
   google_drive_file_id: '',
+  google_web_access_token: '',
+  google_web_token_expires_at: 0,
   webdav_url: 'https://dav.jianguoyun.com/dav/',
   webdav_username: '',
   webdav_password: '',
@@ -324,25 +327,37 @@ export function findActiveWord(vocabMap, rawWord) {
   return null;
 }
 
+export function normalizeConfigEnums(rawCfg) {
+  if (!rawCfg || typeof rawCfg !== 'object') return {};
+  const next = { ...rawCfg };
+  if (next.learning_mode === 'blind_listening') next.learning_mode = 'masked_translation';
+  else if (next.learning_mode === 'bilingual_plain') next.learning_mode = 'classic_translate';
+
+  if (next.bilingual_order === 'translated_first') next.bilingual_order = 'translation_first';
+  return next;
+}
+
 export function exportSharedConfig(cfg) {
+  const normalized = normalizeConfigEnums(cfg);
   const out = {};
   for (const key of SHARED_CONFIG_KEYS) {
-    if (key in cfg) out[key] = cfg[key];
+    if (key in normalized) out[key] = normalized[key];
   }
   return out;
 }
 
 export function mergeSharedConfig(localCfg, remoteCfg, { forceOverwrite = false } = {}) {
-  if (!remoteCfg || typeof remoteCfg !== 'object') return localCfg;
-  const remoteUpdated = Number(remoteCfg.config_updated_at) || 0;
+  if (!remoteCfg || typeof remoteCfg !== 'object') return normalizeConfigEnums(localCfg);
+  const cleanRemote = normalizeConfigEnums(remoteCfg);
+  const remoteUpdated = Number(cleanRemote.config_updated_at) || 0;
   const localUpdated = Number(localCfg.config_updated_at) || 0;
   if (!forceOverwrite && remoteUpdated <= localUpdated && localUpdated > 0) {
-    return localCfg;
+    return normalizeConfigEnums(localCfg);
   }
-  const next = { ...localCfg };
+  const next = normalizeConfigEnums(localCfg);
   for (const key of SHARED_CONFIG_KEYS) {
-    if (key in remoteCfg && remoteCfg[key] !== null && remoteCfg[key] !== undefined) {
-      next[key] = remoteCfg[key];
+    if (key in cleanRemote && cleanRemote[key] !== null && cleanRemote[key] !== undefined) {
+      next[key] = cleanRemote[key];
     }
   }
   next.config_updated_at = forceOverwrite || remoteUpdated <= 0
@@ -351,12 +366,44 @@ export function mergeSharedConfig(localCfg, remoteCfg, { forceOverwrite = false 
   return next;
 }
 
+function normalizeTvShowRecord(s) {
+  if (!s || !s.id || !s.wordCounts || typeof s.wordCounts !== 'object') return null;
+  const addedAt = Number(s.addedAt || s.importedAt) || Date.now();
+  return {
+    id: String(s.id),
+    title: String(s.title || s.id).trim() || '英文剧集',
+    episodeCount: Math.max(1, Number(s.episodeCount) || 1),
+    totalTokens: Math.max(1, Number(s.totalTokens) || Object.values(s.wordCounts).reduce((a, b) => a + (Number(b) || 0), 0)),
+    uniqueWordCount: Math.max(Object.keys(s.wordCounts).length, Number(s.uniqueWordCount) || 0),
+    wordCounts: s.wordCounts,
+    enabled: s.enabled !== false,
+    addedAt,
+  };
+}
+
+function normalizeWatchedVideoRecord(v) {
+  if (!v || typeof v !== 'object') return null;
+  const title = String(v.title || v.videoId || '').trim();
+  if (!title) return null;
+  return {
+    ...(v.videoId ? { videoId: String(v.videoId).trim() } : {}),
+    title,
+    totalTokens: Math.max(0, Number(v.totalTokens) || 0),
+    uniqueWords: Math.max(0, Number(v.uniqueWords) || 0),
+    lastWatchedAt: Math.max(0, Number(v.lastWatchedAt) || 0),
+  };
+}
+
 export function mergeWordStats(localStats, remoteStats) {
   const base = {
     youtubeTotalTokens: Number(localStats?.youtubeTotalTokens) || 0,
     youtubeWordCounts: { ...(localStats?.youtubeWordCounts || {}) },
-    watchedVideos: Array.isArray(localStats?.watchedVideos) ? [...localStats.watchedVideos] : [],
-    tvShows: Array.isArray(localStats?.tvShows) ? [...localStats.tvShows] : [],
+    watchedVideos: Array.isArray(localStats?.watchedVideos)
+      ? localStats.watchedVideos.map(normalizeWatchedVideoRecord).filter(Boolean)
+      : [],
+    tvShows: Array.isArray(localStats?.tvShows)
+      ? localStats.tvShows.map(normalizeTvShowRecord).filter(Boolean)
+      : [],
   };
   if (!remoteStats || typeof remoteStats !== 'object') return base;
 
@@ -369,11 +416,36 @@ export function mergeWordStats(localStats, remoteStats) {
   }
   base.youtubeTotalTokens = Math.max(base.youtubeTotalTokens, Number(remoteStats.youtubeTotalTokens) || 0);
 
+  if (Array.isArray(remoteStats.watchedVideos)) {
+    for (const rawVid of remoteStats.watchedVideos) {
+      const vid = normalizeWatchedVideoRecord(rawVid);
+      if (!vid) continue;
+      const idx = base.watchedVideos.findIndex((x) =>
+        (vid.videoId && x.videoId && x.videoId === vid.videoId) || x.title === vid.title,
+      );
+      if (idx >= 0) {
+        const cur = base.watchedVideos[idx];
+        base.watchedVideos[idx] = {
+          ...(cur.videoId || vid.videoId ? { videoId: cur.videoId || vid.videoId } : {}),
+          title: cur.title || vid.title,
+          totalTokens: Math.max(cur.totalTokens, vid.totalTokens),
+          uniqueWords: Math.max(cur.uniqueWords, vid.uniqueWords),
+          lastWatchedAt: Math.max(cur.lastWatchedAt, vid.lastWatchedAt),
+        };
+      } else {
+        base.watchedVideos.push(vid);
+      }
+    }
+    base.watchedVideos.sort((a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0));
+    base.watchedVideos = base.watchedVideos.slice(0, 100);
+  }
+
   const byShowId = new Map(base.tvShows.map((s) => [s.id, s]));
-  for (const s of remoteStats.tvShows || []) {
-    if (!s || !s.id || !s.wordCounts) continue;
+  for (const rawShow of remoteStats.tvShows || []) {
+    const s = normalizeTvShowRecord(rawShow);
+    if (!s) continue;
     const prev = byShowId.get(s.id);
-    if (!prev || (s.importedAt || 0) > (prev.importedAt || 0)) {
+    if (!prev || s.addedAt >= prev.addedAt) {
       byShowId.set(s.id, s);
     }
   }
@@ -399,7 +471,7 @@ export function mergeTestHistory(localList, remoteList, limit = 30) {
 export async function loadState() {
   const data = await chrome.storage.local.get(['config', 'vocabMap', 'wordStats', 'vocabTestHistory']);
   return {
-    config: { ...DEFAULT_CONFIG, ...(data.config || {}) },
+    config: normalizeConfigEnums({ ...DEFAULT_CONFIG, ...(data.config || {}) }),
     vocabMap: data.vocabMap && typeof data.vocabMap === 'object' ? data.vocabMap : {},
     wordStats: mergeWordStats(data.wordStats, null),
     vocabTestHistory: Array.isArray(data.vocabTestHistory) ? data.vocabTestHistory : [],
@@ -408,7 +480,7 @@ export async function loadState() {
 
 export async function saveConfig(partial, { touchSharedTimestamp = false } = {}) {
   const state = await loadState();
-  const next = { ...state.config, ...partial };
+  const next = normalizeConfigEnums({ ...state.config, ...partial });
   if (touchSharedTimestamp) {
     next.config_updated_at = Date.now();
   }

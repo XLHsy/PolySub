@@ -6,8 +6,9 @@ plugins {
 
 val localProperties = Properties().apply {
     rootProject.file("local.properties")
-        .inputStream()
-        .use { load(it) }
+        .takeIf { it.exists() }
+        ?.inputStream()
+        ?.use { load(it) }
 }
 
 fun localProperty(name: String): String? =
@@ -25,8 +26,8 @@ android {
 
     defaultConfig {
         applicationId = "io.github.xlhsy.polysub"
-        versionCode = 110
-        versionName = "1.1.0"
+        versionCode = 111
+        versionName = "1.1.1"
         minSdk = 28
         targetSdk = 37
         compileSdk = 37

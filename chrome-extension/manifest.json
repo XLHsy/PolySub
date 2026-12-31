@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "PolySub — YouTube 双语字幕与雅思精听词本",
   "short_name": "PolySub",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "YouTube 双语字幕高亮、点击查词、双语台词本、雅思词汇真经 22 章、SRS 闪卡复习、词汇量测试与 Android 端 Google Drive 云端同步。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAy0MqgipW00ao1f3LwtZ5n5++3+md0zVQ52wdGD9N04QsTZAGDPfkiEsjUuQyKRiK0sG34UKdQ3291glKlE6cQHVKVvXs4WiHezuj87/rT/NkqyCj0Hrd6fXndlaOtMChJB1oNo8TuNrCSKUhzOdPZwbi96igHROQiS4mxsaIyfigev9JWRyrecMTHitaSWAfb0+6BL8nxQg0UpmciDa4aEH/I43aJ/jGJ4FhM5OCDvyQZ6c2eY/X0Nx8AyF1zo7363sfKATAfbNbLbYZhZ93AVIhigptCnd0c1JZVSBzsDbrMowJYDClPOdPFFxXGBahFd8tJNJJ+DDZv2esORX0jQIDAQAB",
   "icons": {
@@ -30,18 +30,23 @@
     "storage",
     "unlimitedStorage",
     "identity",
-    "tabs"
+    "alarms"
   ],
   "host_permissions": [
     "https://www.youtube.com/*",
     "https://www.googleapis.com/*",
     "https://oauth2.googleapis.com/*",
     "https://translate.googleapis.com/*",
+    "https://api.cognitive.microsofttranslator.com/*",
     "https://api.dictionaryapi.dev/*",
+    "https://api.openai.com/*",
+    "https://dav.jianguoyun.com/*",
     "https://api.github.com/*",
     "https://gist.githubusercontent.com/*",
     "https://cdn.jsdelivr.net/*",
-    "https://raw.githubusercontent.com/*",
+    "https://raw.githubusercontent.com/*"
+  ],
+  "optional_host_permissions": [
     "https://*/*",
     "http://*/*"
   ],

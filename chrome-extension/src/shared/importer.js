@@ -275,6 +275,6 @@ export function analyzeSubtitleText(rawText, fileName = 'Imported Show') {
     uniqueWordCount: Object.keys(counts).length,
     wordCounts: counts,
     enabled: true,
-    importedAt: Date.now(),
+    addedAt: Date.now(),
   };
 }
